@@ -1,0 +1,21 @@
+[general]
+name=AADA Explorer
+qgisMinimumVersion=3.22
+description=Search, filter by category, and filter by time period across the AADA archaeological artefact dataset (offline-first, University of Turku).
+version=0.1
+author=Elias Koskinen
+email=anteko@utu.fi
+
+about=Dockable QGIS panel for searching, category-filtering, and temporal-filtering the ~48,000-artefact Archaeological Artefact Database of Finland (AADA). Works fully offline, bundled locally. No built-in GIS analysis -- results are exported as an in-memory point layer for the user to style and analyse themselves.
+
+tracker=https://github.com/yourusername/aada-explorer/issues
+repository=https://github.com/yourusername/aada-explorer
+
+hasProcessingProvider=no
+tags=archaeology,finland,search,temporal,aada
+category=Vector
+icon=resources/icons/utu_logo.png
+
+experimental=True
+deprecated=False
+server=False
