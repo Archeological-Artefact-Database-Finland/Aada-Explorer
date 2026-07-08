@@ -41,6 +41,8 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence
 
+from .spatial import filter_by_area, DEFAULT_AREA_PREDICATE
+
 import pandas as pd
 
 DEFAULT_SEARCH_FIELDS: List[str] = ["Type", "Subtype", "Site name", "Municipality"]
@@ -153,43 +155,45 @@ def query(
     text: Optional[str] = None,
     categories=None,
     periods=None,
+    area=None,
+    area_predicate: str = DEFAULT_AREA_PREDICATE,
 ) -> pd.DataFrame:
     """
-    Combined search/category/temporal query with AND logic across the
-    filters that are actually supplied.
+    Combined search/category/temporal/area query with AND logic across
+    the filters that are actually supplied.
 
     Parameters
     ----------
     df : pd.DataFrame
-        Table to query (a GeoDataFrame works too).
+        Table to query (a GeoDataFrame works too -- REQUIRED to be one,
+        with a 'geometry' column in EPSG:4326, if `area` is supplied).
     text : str, optional
-        Passed to search_text() if not None. Skipped entirely if None
-        (i.e. "no text filter"), NOT treated as "match everything".
-        Note: if you explicitly pass text="" or "   ", search_text()'s
-        own contract applies (empty/whitespace query -> zero rows) --
-        that is a deliberate choice by the caller, not the default here.
+        Passed to search_text() if not None. See search_text()'s own
+        docstring for its empty-string contract.
     categories : str or sequence of str, optional
-        Passed to filter_by_category() if not None. Skipped entirely if
-        None. Passing an explicit empty list still means "match nothing",
-        per filter_by_category()'s own contract.
+        Passed to filter_by_category() if not None.
     periods : str or sequence of str, optional
-        Passed to filter_by_period() if not None. Skipped entirely if
-        None. Passing an explicit empty list still means "match nothing",
-        per filter_by_period()'s own contract.
+        Passed to filter_by_period() if not None.
+    area : shapely.geometry.Polygon or MultiPolygon, optional
+        Passed to filter_by_area() if not None. df must be a
+        GeoDataFrame with geometry already in EPSG:4326 -- see
+        aada_explorer.spatial.filter_by_area's CRS CONTRACT for why this
+        function does not reproject anything on the caller's behalf.
+    area_predicate : {"intersects", "within"}
+        Passed to filter_by_area() if `area` is supplied. Ignored
+        otherwise. Defaults to "intersects".
 
     Returns
     -------
     pd.DataFrame
-        Rows satisfying ALL supplied filters (AND logic). If text,
-        categories, and periods are all None, returns df unchanged
-        (a copy). Row order preserved throughout.
+        Rows satisfying ALL supplied filters (AND logic). If every
+        filter argument is None, returns df unchanged (a copy). Row
+        order preserved throughout.
 
     Raises
     ------
-    KeyError
-        Propagated from whichever underlying filter raised it (e.g. an
-        unrecognised field name in text search, or an unrecognised
-        period column name).
+    KeyError, ValueError, TypeError
+        Propagated from whichever underlying filter raised it.
     """
     result = df
 
@@ -201,5 +205,8 @@ def query(
 
     if periods is not None:
         result = filter_by_period(result, periods)
+
+    if area is not None:
+        result = filter_by_area(result, area, predicate=area_predicate)
 
     return result.copy()

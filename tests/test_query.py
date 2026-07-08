@@ -9,6 +9,8 @@ Run with: pytest tests/test_query.py -v
 import pandas as pd
 import pytest
 
+from shapely.geometry import Polygon
+
 from aada_explorer.query import search_text, DEFAULT_SEARCH_FIELDS, FINNISH_TYPE_FIELDS, filter_by_category, query
 
 def _combo_sample_df():
@@ -301,3 +303,71 @@ def test_filter_by_category_missing_column_raises_key_error():
     df = _sample_df().drop(columns=["Category"])
     with pytest.raises(KeyError):
         filter_by_category(df, "Pottery")
+
+
+def _combo_sample_gdf_with_geometry():
+    """Extends the Phase 2.5 combo fixture with real point geometry, for
+    area-filter integration tests."""
+    import geopandas as gpd
+    from aada_explorer.geometry import WORKING_EPSG
+    from shapely.geometry import Point
+
+    df = _combo_sample_df()
+    # Site ids 1..5 -- deliberately spread so an area filter can isolate
+    # a meaningful subset, distinct from the text/category subsets.
+    geometry = [Point(0, 0), Point(1, 1), Point(50, 50), Point(2, 2), Point(0.5, 0.5)]
+    return gpd.GeoDataFrame(df, geometry=geometry, crs=f"EPSG:{WORKING_EPSG}")
+
+
+# --- query(): area filter ------------------------------------------------------
+
+def test_query_area_only():
+    gdf = _combo_sample_gdf_with_geometry()
+    box = Polygon([(-1, -1), (3, -1), (3, 3), (-1, 3)])  # covers ids 1,2,4,5; excludes 3
+    result = query(gdf, area=box)
+    assert set(result["Site id"]) == {1, 2, 4, 5}
+
+
+def test_query_area_combined_with_category():
+    gdf = _combo_sample_gdf_with_geometry()
+    box = Polygon([(-1, -1), (3, -1), (3, 3), (-1, 3)])
+    # area -> {1,2,4,5}; category "Pottery" -> {1,2,5}; intersection {1,2,5}
+    result = query(gdf, categories="Pottery", area=box)
+    assert set(result["Site id"]) == {1, 2, 5}
+
+
+def test_query_area_combined_with_text_and_category():
+    gdf = _combo_sample_gdf_with_geometry()
+    box = Polygon([(-1, -1), (1.5, -1), (1.5, 1.5), (-1, 1.5)])  # covers only ids 1,2
+    # text "riihi" -> {1,2}; categories "Pottery" -> {1,2,5}; area -> {1,2}
+    result = query(gdf, text="riihi", categories="Pottery", area=box)
+    assert set(result["Site id"]) == {1, 2}
+
+
+def test_query_area_excludes_everything_outside_box():
+    gdf = _combo_sample_gdf_with_geometry()
+    tiny_box = Polygon([(100, 100), (101, 100), (101, 101), (100, 101)])
+    result = query(gdf, area=tiny_box)
+    assert len(result) == 0
+
+
+def test_query_area_none_skips_area_filter_entirely():
+    gdf = _combo_sample_gdf_with_geometry()
+    result = query(gdf, area=None)
+    assert len(result) == len(gdf)
+
+
+def test_query_area_predicate_within_vs_intersects():
+    import geopandas as gpd
+    from aada_explorer.geometry import WORKING_EPSG
+    from shapely.geometry import Point
+
+    df = pd.DataFrame({"Site id": [1]})
+    boundary_point_gdf = gpd.GeoDataFrame(df, geometry=[Point(10, 5)], crs=f"EPSG:{WORKING_EPSG}")
+    box = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
+
+    result_intersects = query(boundary_point_gdf, area=box, area_predicate="intersects")
+    result_within = query(boundary_point_gdf, area=box, area_predicate="within")
+
+    assert len(result_intersects) == 1  # boundary point included
+    assert len(result_within) == 0      # boundary point excluded

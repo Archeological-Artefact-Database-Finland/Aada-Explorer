@@ -253,3 +253,155 @@ def test_no_provider_disables_fetch_and_shows_no_data_message(qtbot, monkeypatch
     assert widget.provider is None
     assert widget.fetch_button.isEnabled() is False
     assert "no data loaded" in widget.results_count_label.text().lower()
+
+from shapely.geometry import Polygon, MultiPolygon
+
+
+def _make_fake_active_layer(qtbot, monkeypatch, *, geometry_type, crs_authid, selected_wkts, name="TestPolygonLayer"):
+    """
+    Build a MagicMock standing in for a QGIS polygon layer with a
+    controllable geometry type, CRS, and selected feature WKT geometries,
+    and wire it up as qgis.utils.iface.activeLayer()'s return value.
+    """
+    fake_feature_list = []
+    for wkt_str in selected_wkts:
+        feature = MagicMock()
+        feature.geometry.return_value.asWkt.return_value = wkt_str
+        fake_feature_list.append(feature)
+
+    fake_layer = MagicMock(name=name)
+    fake_layer.name.return_value = name
+    fake_layer.geometryType.return_value = geometry_type
+    fake_layer.crs.return_value.authid.return_value = crs_authid
+    fake_layer.selectedFeatures.return_value = fake_feature_list
+
+    fake_iface = MagicMock()
+    fake_iface.activeLayer.return_value = fake_layer
+
+    import sys
+    monkeypatch.setattr(sys.modules["qgis.utils"], "iface", fake_iface)
+
+    return fake_layer
+
+
+# --- area filter: happy path --------------------------------------------------
+
+def test_use_selected_area_sets_polygon_from_single_feature(dock, fake_qgis_core, qtbot, monkeypatch):
+    fake_qgis_core.QgsWkbTypes.PolygonGeometry = "PolygonGeometry"
+
+    _make_fake_active_layer(
+        qtbot, monkeypatch,
+        geometry_type="PolygonGeometry",
+        crs_authid="EPSG:4326",
+        selected_wkts=["POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))"],
+    )
+
+    dock._on_use_selected_area()
+
+    assert isinstance(dock.selected_area, Polygon)
+    assert "Area filter active" in dock.area_status_label.text()
+    assert "TestPolygonLayer" in dock.area_status_label.text()
+
+
+def test_use_selected_area_unions_multiple_selected_features(dock, fake_qgis_core, qtbot, monkeypatch):
+    fake_qgis_core.QgsWkbTypes.PolygonGeometry = "PolygonGeometry"
+
+    _make_fake_active_layer(
+        qtbot, monkeypatch,
+        geometry_type="PolygonGeometry",
+        crs_authid="EPSG:4326",
+        selected_wkts=[
+            "POLYGON ((0 0, 2 0, 2 2, 0 2, 0 0))",
+            "POLYGON ((5 5, 7 5, 7 7, 5 7, 5 5))",
+        ],
+    )
+
+    dock._on_use_selected_area()
+
+    assert isinstance(dock.selected_area, (Polygon, MultiPolygon))
+    assert "2 feature(s)" in dock.area_status_label.text()
+
+
+def test_use_selected_area_triggers_query_refresh(dock, fake_qgis_core, qtbot, monkeypatch):
+    fake_qgis_core.QgsWkbTypes.PolygonGeometry = "PolygonGeometry"
+
+    # _sample_gdf() (from the dock fixture) has points at (22.0,60.0),
+    # (22.1,60.1), (24.9,60.2), (21.0,60.5) -- a box covering only the
+    # first two should narrow results to Site id 1, 2.
+    _make_fake_active_layer(
+        qtbot, monkeypatch,
+        geometry_type="PolygonGeometry",
+        crs_authid="EPSG:4326",
+        selected_wkts=["POLYGON ((21.5 59.5, 22.5 59.5, 22.5 60.5, 21.5 60.5, 21.5 59.5))"],
+    )
+
+    dock._on_use_selected_area()
+
+    assert set(dock.current_result["Site id"]) == {1, 2}
+
+
+# --- area filter: refusal paths -----------------------------------------------
+
+def test_use_selected_area_no_active_layer(dock, fake_qgis_utils):
+    fake_qgis_utils.iface.activeLayer.return_value = None
+    dock._on_use_selected_area()
+    assert dock.selected_area is None
+    assert "no active layer" in dock.area_status_label.text().lower()
+
+
+def test_use_selected_area_non_polygon_layer(dock, fake_qgis_core, qtbot, monkeypatch):
+    fake_qgis_core.QgsWkbTypes.PolygonGeometry = "PolygonGeometry"
+    _make_fake_active_layer(
+        qtbot, monkeypatch,
+        geometry_type="PointGeometry",  # mismatch -- not the polygon sentinel
+        crs_authid="EPSG:4326",
+        selected_wkts=["POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))"],
+    )
+    dock._on_use_selected_area()
+    assert dock.selected_area is None
+    assert "not a polygon layer" in dock.area_status_label.text().lower()
+
+
+def test_use_selected_area_no_selection(dock, fake_qgis_core, qtbot, monkeypatch):
+    fake_qgis_core.QgsWkbTypes.PolygonGeometry = "PolygonGeometry"
+    _make_fake_active_layer(
+        qtbot, monkeypatch,
+        geometry_type="PolygonGeometry",
+        crs_authid="EPSG:4326",
+        selected_wkts=[],  # nothing selected
+    )
+    dock._on_use_selected_area()
+    assert dock.selected_area is None
+    assert "no features selected" in dock.area_status_label.text().lower()
+
+
+def test_use_selected_area_wrong_crs_refuses_without_reprojecting(dock, fake_qgis_core, qtbot, monkeypatch):
+    fake_qgis_core.QgsWkbTypes.PolygonGeometry = "PolygonGeometry"
+    _make_fake_active_layer(
+        qtbot, monkeypatch,
+        geometry_type="PolygonGeometry",
+        crs_authid="EPSG:3067",  # a real Finnish CRS, but not EPSG:4326
+        selected_wkts=["POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))"],
+    )
+    dock._on_use_selected_area()
+    assert dock.selected_area is None
+    assert "epsg:3067" in dock.area_status_label.text().lower()
+    assert "epsg:4326" in dock.area_status_label.text().lower()
+
+
+# --- clear area filter ----------------------------------------------------------
+
+def test_clear_area_selection_resets_state(dock):
+    dock.selected_area = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
+    dock.area_status_label.setText("Area filter active: 1 feature(s) from 'X'.")
+
+    dock._clear_area_selection()
+
+    assert dock.selected_area is None
+    assert dock.area_status_label.text() == "No area filter applied."
+
+
+def test_clear_area_selection_when_already_clear_is_a_no_op(dock):
+    assert dock.selected_area is None
+    dock._clear_area_selection()  # should not raise, should not change message unexpectedly
+    assert dock.area_status_label.text() == "No area filter applied."

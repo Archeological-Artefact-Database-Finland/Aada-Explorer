@@ -123,6 +123,15 @@ from .export import (
     export_layer,
 )
 
+# ---------------------------------------------------------------------------
+# spatial.py -- area (polygon mask) filtering
+# ---------------------------------------------------------------------------
+from .spatial import (
+    ALLOWED_PREDICATES,
+    DEFAULT_AREA_PREDICATE,
+    filter_by_area,
+)
+
 __all__ = [
     "__version__",
     # schema
@@ -147,6 +156,8 @@ __all__ = [
     "DataProvider", "LocalCsvProvider",
     # export
     "DEFAULT_ATTRIBUTE_COLUMNS", "results_to_geodataframe", "export_layer",
-
+    # runtime geopackege
     "get_or_build_runtime_geopackage"
+    # spatial
+    "ALLOWED_PREDICATES", "DEFAULT_AREA_PREDICATE", "filter_by_area",
 ]

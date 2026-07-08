@@ -88,3 +88,14 @@ def fake_qgis_core():
     mock = sys.modules["qgis.core"]
     mock.reset_mock()
     return mock
+
+@pytest.fixture
+def fake_qgis_utils():
+    """
+    Returns the shared MagicMock standing in for qgis.utils (which
+    exposes the global `iface`), reset to a clean state at the start of
+    each test.
+    """
+    mock = sys.modules["qgis.utils"]
+    mock.reset_mock()
+    return mock
