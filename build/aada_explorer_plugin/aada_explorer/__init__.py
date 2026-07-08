@@ -35,6 +35,11 @@ Submodules remain fully importable individually as well, e.g.:
 
 from __future__ import annotations
 
+# ---------------------------------------------------------------------------
+# runtime_cache.py -- hash-cached runtime GeoPackage builder
+# ---------------------------------------------------------------------------
+from .runtime_cache import get_or_build_runtime_geopackage
+
 __version__ = "0.1.0"
 
 # ---------------------------------------------------------------------------
@@ -142,4 +147,6 @@ __all__ = [
     "DataProvider", "LocalCsvProvider",
     # export
     "DEFAULT_ATTRIBUTE_COLUMNS", "results_to_geodataframe", "export_layer",
+
+    "get_or_build_runtime_geopackage"
 ]

@@ -51,6 +51,11 @@ REPO_ROOT = os.path.expanduser("~/Documents/gisaada")
 QGIS_PLUGIN_SOURCE_DIR = os.path.join(REPO_ROOT, "qgis_plugin")
 CORE_PACKAGE_SOURCE_DIR = os.path.join(REPO_ROOT, "aada_explorer")
 
+# Source master_data.csv to bundle into the plugin (adjust to wherever
+# your actual master file lives -- the AADA README's repo layout uses
+# data-raw/master_data.csv).
+MASTER_CSV_SOURCE_PATH = os.path.join(REPO_ROOT, "data", "master_data.csv")
+
 # This becomes the installed folder name under QGIS's plugins directory,
 # and the sole top-level folder name inside the distributed zip. Chosen
 # distinct from "aada_explorer" (the vendored subfolder name) to avoid
@@ -93,6 +98,22 @@ def _ignore_dev_files(directory, contents):
         if name in ("__pycache__", ".pytest_cache") or name.endswith(".pyc"):
             ignored.add(name)
     return ignored
+
+# 3b. Bundle master_data.csv into the staged plugin's data/ folder, so
+#     the installed plugin is self-contained -- see
+#     aada_explorer.runtime_cache for how it's turned into a cached
+#     runtime GeoPackage on first use.
+if not os.path.isfile(MASTER_CSV_SOURCE_PATH):
+    raise FileNotFoundError(
+        f"MASTER_CSV_SOURCE_PATH does not exist: {MASTER_CSV_SOURCE_PATH}\n"
+        "Update this constant at the top of build_plugin_zip.py to point "
+        "at your actual master_data.csv."
+    )
+
+print(f"Bundling master_data.csv from {MASTER_CSV_SOURCE_PATH} ...")
+bundled_data_dir = os.path.join(staging_dir, "data")
+os.makedirs(bundled_data_dir, exist_ok=True)
+shutil.copy2(MASTER_CSV_SOURCE_PATH, os.path.join(bundled_data_dir, "master_data.csv"))
 
 
 shutil.copytree(CORE_PACKAGE_SOURCE_DIR, vendored_dest, ignore=_ignore_dev_files)

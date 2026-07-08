@@ -9,41 +9,38 @@ category selector wired to aada_explorer.query.filter_by_category().
 
 Phase 4.3: a custom temporal timeline widget (timeline_widget.py) wired
 to aada_explorer.temporal.filter_by_period(), with filter-reactive
-density (search+category only, not period selection itself -- see that
-section's docstring below) and zero-count markers rendered invisible.
+density (search+category only, not period selection itself) and
+zero-count markers rendered invisible.
 
-Phase 4.4: combined query() results are now converted to a real QGIS
-map layer via aada_explorer.export.results_to_geodataframe() and
-export_layer(), added to the current QGIS project/canvas, and kept in
-sync (replaced in place) on every filter change. Results count /
-empty-state messaging covers both the preview list and the map layer's
-presence. "Zoom to results" was deliberately NOT implemented here --
-QGIS's own built-in "Zoom to Layer" (right-click the layer in the Layers
-panel, or the toolbar button) already does this once the layer exists on
-the canvas; adding a custom equivalent would just duplicate existing
-QGIS functionality.
+Phase 4.4: combined query() results can be converted to a real QGIS map
+layer via aada_explorer.export.results_to_geodataframe() and
+export_layer().
 
-ATTRIBUTE COLUMNS FOR THE EXPORTED LAYER
--------------------------------------------
-The exported layer's attribute columns are taken from whatever is
-currently shown in the "Fields shown for this category" list (see
-_on_category_changed), rather than a separate hardcoded choice. This
-keeps the UI's stated field list and the actual exported layer's
-attribute table in agreement -- what you're told you'll see is what you
-get. Falls back to aada_explorer.export.DEFAULT_ATTRIBUTE_COLUMNS if,
-for any reason, the fields list is empty.
+PERFORMANCE REVISION (post-4.4): map layer generation is no longer tied
+to every filter change. Building a real QgsVectorLayer with a QgsFeature
+per row is comparatively expensive on a large result set, and doing it
+on every keystroke/click was hurting responsiveness even on fast
+machines. The IN-PANEL preview list + count still update live on every
+filter change (cheap -- just short strings for up to 200 rows), but the
+CANVAS layer is now only (re)built when the user explicitly clicks
+"Fetch results to map layer". A small status line next to that button
+tracks whether the current canvas layer (if any) still reflects the
+live filters, or has gone stale because filters changed since the last
+fetch -- it does NOT auto-refresh; the user decides when a re-fetch is
+worth the cost.
 
-TIMELINE DENSITY IS FILTER-REACTIVE (post-4.3 revision)
-----------------------------------------------------------
-The timeline's marker sizes (density) are recomputed from the rows
-matching the CURRENT search text + category selection -- NOT the full
-dataset, and NOT including the current period selection itself. See
-_refresh_timeline_density()'s docstring for the full rationale.
+"Zoom to results" was deliberately NOT implemented -- QGIS's own
+built-in "Zoom to Layer" already covers this once a layer exists on the
+canvas.
 
-DATA SOURCE CONFIG
---------------------
-GPKG_PATH below points at the Phase 1.4 runtime GeoPackage. Edit this
-constant to match wherever you've built that file via your notebook.
+DATA SOURCE RESOLUTION
+-------------------------
+Prefers a bundled data/master_data.csv (shipped inside this plugin,
+see build_plugin_zip.py), building/caching the runtime GeoPackage via
+aada_explorer.runtime_cache.get_or_build_runtime_geopackage(), cached
+under QGIS's own profile settings directory. Falls back to
+DEV_FALLBACK_GPKG_PATH for running out of a dev checkout before data/
+has been bundled.
 """
 
 import os
@@ -57,8 +54,12 @@ from qgis.core import QgsProject
 
 from .timeline_widget import PeriodTimelineWidget
 
-# --- Config: edit this to point at your actual runtime GeoPackage --------
-GPKG_PATH = os.path.expanduser("~/Documents/gisaada/data/aada_runtime.gpkg")
+# --- Config: dataset resolution -------------------------------------------
+PLUGIN_DIR = os.path.dirname(__file__)
+BUNDLED_CSV_PATH = os.path.join(PLUGIN_DIR, "data", "master_data.csv")
+
+DEV_FALLBACK_GPKG_PATH = os.path.expanduser("~/Documents/gisaada/data/aada_runtime.gpkg")
+
 GPKG_LAYER_NAME = "aada_master"
 
 ALL_CATEGORIES_LABEL = "All categories"
@@ -80,6 +81,8 @@ class AadaExplorerDockWidget(QDockWidget):
         self.selected_periods = []
         self.current_display_fields = []  # kept in sync with fields_list
         self.output_layer_id = None       # QGIS layer id of our tracked output layer
+        self.current_result = None        # last computed query result (for the fetch button)
+        self.map_layer_is_stale = False   # True once filters changed since last fetch
 
         self._load_provider()
 
@@ -130,14 +133,21 @@ class AadaExplorerDockWidget(QDockWidget):
         self.clear_timeline_button = QPushButton("Clear period selection")
         layout.addWidget(self.clear_timeline_button)
 
-        # --- Results count / empty-state messaging (Phase 4.4) ---
+        # --- Results count / empty-state messaging ---
         self.results_count_label = QLabel("Results: -")
         layout.addWidget(self.results_count_label)
 
-        # --- Results preview (lightweight, in-panel; the real output
-        #     lives on the canvas as a QGIS layer, see run_query()) ---
+        # --- Results preview (lightweight, in-panel, always live) ---
         self.results_list = QListWidget()
         layout.addWidget(self.results_list)
+
+        # --- Fetch-to-map-layer button (performance fix) ---
+        fetch_row = QHBoxLayout()
+        self.fetch_button = QPushButton("Fetch results to map layer")
+        self.fetch_status_label = QLabel("")
+        fetch_row.addWidget(self.fetch_button)
+        fetch_row.addWidget(self.fetch_status_label)
+        layout.addLayout(fetch_row)
 
         layout.addStretch()
         content.setLayout(layout)
@@ -149,10 +159,12 @@ class AadaExplorerDockWidget(QDockWidget):
         self.category_selector.currentTextChanged.connect(self._on_category_changed)
         self.timeline.periodSelectionChanged.connect(self._on_period_selection_changed)
         self.clear_timeline_button.clicked.connect(self.timeline.clear_selection)
+        self.fetch_button.clicked.connect(self.fetch_to_map_layer)
 
         # Initialise fields list, timeline density, and run an unfiltered
-        # query once, so the panel (and the canvas layer) isn't blank/
-        # stale on first open.
+        # query once, so the panel isn't blank on first open. This does
+        # NOT touch the canvas -- the map layer is only ever created via
+        # the fetch button, never automatically.
         self._on_category_changed(self.category_selector.currentText())
 
     # ------------------------------------------------------------------
@@ -162,27 +174,60 @@ class AadaExplorerDockWidget(QDockWidget):
     def _load_provider(self):
         from aada_explorer.category_fields import CATEGORY_FIELD_MAP
 
-        if not os.path.isfile(GPKG_PATH):
+        gpkg_path, status_prefix = self._resolve_runtime_gpkg_path()
+
+        if gpkg_path is None:
             self.provider = None
             self.category_options = [ALL_CATEGORIES_LABEL] + sorted(CATEGORY_FIELD_MAP.keys())
-            self._status_text = (
-                f"No runtime GeoPackage found at:\n{GPKG_PATH}\n\n"
-                "Build it first via notebooks/explore_master_data.ipynb "
-                "(aada_explorer.geometry.save_runtime_geopackage), then "
-                "reopen this panel."
-            )
+            self._status_text = status_prefix
             return
 
         try:
             from aada_explorer import LocalCsvProvider
-            self.provider = LocalCsvProvider(GPKG_PATH, layer_name=GPKG_LAYER_NAME)
+            self.provider = LocalCsvProvider(gpkg_path, layer_name=GPKG_LAYER_NAME)
             real_categories = sorted(self.provider.data["Category"].dropna().unique().tolist())
             self.category_options = [ALL_CATEGORIES_LABEL] + real_categories
-            self._status_text = f"Loaded {len(self.provider.data)} rows from:\n{GPKG_PATH}"
+            self._status_text = f"{status_prefix}\nLoaded {len(self.provider.data)} rows."
         except Exception as exc:
             self.provider = None
             self.category_options = [ALL_CATEGORIES_LABEL] + sorted(CATEGORY_FIELD_MAP.keys())
-            self._status_text = f"Failed to load GeoPackage:\n{exc}"
+            self._status_text = f"Failed to load runtime data:\n{exc}"
+
+    def _resolve_runtime_gpkg_path(self):
+        """
+        Decide where the runtime GeoPackage comes from, preferring the
+        bundled master_data.csv over the dev-only fallback GeoPackage.
+        Returns (path_or_None, status_text).
+        """
+        if os.path.isfile(BUNDLED_CSV_PATH):
+            try:
+                from qgis.core import QgsApplication
+                from aada_explorer.runtime_cache import get_or_build_runtime_geopackage
+
+                cache_dir = os.path.join(
+                    QgsApplication.qgisSettingsDirPath(), "aada_explorer_cache"
+                )
+                gpkg_path = get_or_build_runtime_geopackage(
+                    BUNDLED_CSV_PATH, cache_dir, layer_name=GPKG_LAYER_NAME, on_missing="drop"
+                )
+                return str(gpkg_path), f"Using bundled dataset (cached at:\n{gpkg_path})"
+            except Exception as exc:
+                return None, f"Failed to build runtime data from bundled CSV:\n{exc}"
+
+        if os.path.isfile(DEV_FALLBACK_GPKG_PATH):
+            return (
+                DEV_FALLBACK_GPKG_PATH,
+                f"[DEV MODE] No bundled data/master_data.csv found -- using "
+                f"fallback GeoPackage at:\n{DEV_FALLBACK_GPKG_PATH}",
+            )
+
+        return None, (
+            "No dataset found.\n\n"
+            f"Expected bundled CSV at:\n{BUNDLED_CSV_PATH}\n"
+            f"or dev fallback GeoPackage at:\n{DEV_FALLBACK_GPKG_PATH}\n\n"
+            "Run build_plugin_zip.py or build a dev GeoPackage via the "
+            "notebook workflow."
+        )
 
     # ------------------------------------------------------------------
     # Category selector -> Phase 1.3 field mapping
@@ -207,27 +252,18 @@ class AadaExplorerDockWidget(QDockWidget):
 
     def _on_search_or_category_changed(self):
         """
-        Called whenever search text or category changes. Recomputes BOTH
-        the timeline density (based on text+category only) and re-runs
-        the combined query (which additionally applies the current
-        period selection), which now also refreshes the canvas layer.
+        Called whenever search text or category changes. Recomputes the
+        timeline density and re-runs the (cheap) preview query. Does NOT
+        touch the canvas layer -- see run_query()'s docstring.
         """
         self._refresh_timeline_density()
         self.run_query()
 
     # ------------------------------------------------------------------
-    # Timeline -> aada_explorer.temporal.filter_by_period() (Phase 4.3)
+    # Timeline -> aada_explorer.temporal.filter_by_period()
     # ------------------------------------------------------------------
 
     def _current_text_and_category_filtered_data(self):
-        """
-        Return the subset of self.provider.data matching the current
-        search text and category selection ONLY -- deliberately NOT
-        applying self.selected_periods, so the timeline density reflects
-        "what would each period additionally narrow this down to",
-        rather than collapsing around whichever periods are already
-        selected.
-        """
         from aada_explorer.query import query as combined_query
 
         text = self.search_box.text().strip()
@@ -240,11 +276,6 @@ class AadaExplorerDockWidget(QDockWidget):
         )
 
     def _refresh_timeline_density(self):
-        """
-        Recompute per-period counts -- against the current search+category
-        filter, NOT the full dataset and NOT including period selection
-        -- and push them into the timeline widget's marker sizes.
-        """
         from aada_explorer.temporal import get_period_density, PERIOD_ORDER
 
         if self.provider is None:
@@ -259,31 +290,35 @@ class AadaExplorerDockWidget(QDockWidget):
     def _on_period_selection_changed(self, selected_periods):
         self.selected_periods = selected_periods
         # Deliberately NOT calling _refresh_timeline_density() here --
-        # density is driven by search+category only (see that method's
-        # docstring). Still refreshes the results/canvas layer.
+        # density is driven by search+category only. Still refreshes
+        # the (cheap) preview query; canvas layer stays untouched.
         self.run_query()
 
     # ------------------------------------------------------------------
-    # Combined search + category + period query -> canvas layer (4.4)
+    # Combined search + category + period query -> IN-PANEL PREVIEW ONLY
     # ------------------------------------------------------------------
 
     def run_query(self):
         """
-        Run aada_explorer.query.query() with the current search text,
-        selected category, and selected periods (AND logic across all
-        three, consistent with Phase 2.5), then:
-          - refresh the in-panel results preview list + count
-            (empty-state messaging included), and
-          - refresh the single tracked output layer on the QGIS canvas
-            via results_to_geodataframe() + export_layer(), replacing
-            it in place rather than accumulating duplicate layers.
+        Run aada_explorer.query.query() with the current filters and
+        refresh ONLY the in-panel preview list + count. This is called
+        on every filter change and is kept intentionally cheap (no
+        QgsFeature construction, no canvas interaction).
+
+        The canvas map layer is a SEPARATE, on-demand action -- see
+        fetch_to_map_layer(), triggered only by the "Fetch results to
+        map layer" button. Every call here marks the existing map layer
+        (if any) as stale, since the live filters have now diverged from
+        whatever was last fetched.
         """
         self.status_label.setText(self._status_text)
 
         if self.provider is None:
+            self.current_result = None
             self.results_count_label.setText("Results: - (no data loaded)")
             self.results_list.clear()
-            self._remove_output_layer()
+            self.fetch_button.setEnabled(False)
+            self.fetch_status_label.setText("")
             return
 
         from aada_explorer.query import query as combined_query
@@ -298,8 +333,11 @@ class AadaExplorerDockWidget(QDockWidget):
             periods=self.selected_periods if self.selected_periods else None,
         )
 
+        self.current_result = result
         self._update_results_preview(result)
-        self._update_canvas_layer(result)
+
+        self.fetch_button.setEnabled(len(result) > 0)
+        self._mark_map_layer_stale()
 
     def _update_results_preview(self, result):
         """In-panel preview list + count, including empty-state text."""
@@ -325,14 +363,64 @@ class AadaExplorerDockWidget(QDockWidget):
         if n > 200:
             self.results_list.addItem(f"... and {n - 200} more (preview capped at 200)")
 
+    # ------------------------------------------------------------------
+    # Fetch-to-map-layer (on-demand, expensive step -- performance fix)
+    # ------------------------------------------------------------------
+
+    def _mark_map_layer_stale(self):
+        """
+        Called whenever filters change. Does not touch the canvas layer
+        itself -- only updates the status text next to the fetch button,
+        so the user knows the currently-displayed map layer (if any) no
+        longer reflects the live filters.
+        """
+        if self.output_layer_id is not None:
+            self.map_layer_is_stale = True
+            self.fetch_status_label.setText(
+                "Map layer is out of date with current filters -- click Fetch to update."
+            )
+        else:
+            self.map_layer_is_stale = False
+            self.fetch_status_label.setText("")
+
+    def fetch_to_map_layer(self):
+        """
+        Build (or replace) the single tracked "AADA Explorer results"
+        canvas layer from self.current_result -- the LAST computed
+        preview query result, i.e. exactly what's currently shown in the
+        in-panel preview list/count. This is the only place
+        results_to_geodataframe()/export_layer() get called, and only
+        runs when the user explicitly clicks the fetch button.
+        """
+        if self.current_result is None or len(self.current_result) == 0:
+            self._remove_output_layer()
+            self.fetch_status_label.setText("Nothing to fetch -- 0 results.")
+            return
+
+        from aada_explorer.export import results_to_geodataframe, export_layer
+
+        gdf = results_to_geodataframe(self.current_result)
+        columns = self._export_columns(self.current_result)
+        new_layer = export_layer(gdf, OUTPUT_LAYER_NAME, columns=columns)
+
+        # Remove the previous version of our tracked output layer (if
+        # any) BEFORE adding the new one, so there is always exactly one
+        # "AADA Explorer results" layer on the canvas.
+        self._remove_output_layer()
+
+        QgsProject.instance().addMapLayer(new_layer)
+        self.output_layer_id = new_layer.id()
+        self.map_layer_is_stale = False
+        self.fetch_status_label.setText(
+            f"Map layer up to date ({len(self.current_result)} features)."
+        )
+
     def _export_columns(self, result):
         """
         Attribute columns for the exported layer: whatever's currently
         shown in the "Fields shown for this category" list, intersected
-        with what's actually present in the result (defensive, in case
-        of any schema drift), falling back to
-        aada_explorer.export.DEFAULT_ATTRIBUTE_COLUMNS if that list is
-        somehow empty.
+        with what's actually present in the result, falling back to
+        aada_explorer.export.DEFAULT_ATTRIBUTE_COLUMNS if empty.
         """
         from aada_explorer.export import DEFAULT_ATTRIBUTE_COLUMNS
 
@@ -340,33 +428,6 @@ class AadaExplorerDockWidget(QDockWidget):
         if not columns:
             columns = [c for c in DEFAULT_ATTRIBUTE_COLUMNS if c in result.columns]
         return columns
-
-    def _update_canvas_layer(self, result):
-        """
-        Replace the single tracked "AADA Explorer results" layer on the
-        canvas with one built from the current query result. Zero
-        results removes the layer entirely (empty-state on the canvas,
-        not just in the panel) rather than leaving a stale prior layer
-        that looks like it's still showing something valid.
-        """
-        if len(result) == 0:
-            self._remove_output_layer()
-            return
-
-        from aada_explorer.export import results_to_geodataframe, export_layer
-
-        gdf = results_to_geodataframe(result)
-        columns = self._export_columns(result)
-        new_layer = export_layer(gdf, OUTPUT_LAYER_NAME, columns=columns)
-
-        # Remove the previous version of our tracked output layer (if
-        # any) BEFORE adding the new one, so there is always exactly one
-        # "AADA Explorer results" layer on the canvas, never a growing
-        # pile of stale ones from earlier queries.
-        self._remove_output_layer()
-
-        QgsProject.instance().addMapLayer(new_layer)
-        self.output_layer_id = new_layer.id()
 
     def _remove_output_layer(self):
         """Remove our previously tracked output layer from the project,
@@ -378,3 +439,4 @@ class AadaExplorerDockWidget(QDockWidget):
         if project.mapLayer(self.output_layer_id) is not None:
             project.removeMapLayer(self.output_layer_id)
         self.output_layer_id = None
+        self.map_layer_is_stale = False
