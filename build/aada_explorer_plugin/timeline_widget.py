@@ -242,3 +242,22 @@ class PeriodTimelineWidget(QWidget):
             )
         else:
             QToolTip.hideText()
+
+    def select_periods(self, periods):
+        """
+        Replace the current selection with exactly the given periods
+        (e.g. from an era-selector button click), rather than toggling
+        individual markers. Periods not in self.period_order are
+        silently ignored (defensive -- callers should only ever pass
+        values from aada_explorer.temporal.PERIOD_ORDER-derived sources).
+        Only emits periodSelectionChanged if the resulting selection
+        actually differs from the current one, consistent with
+        clear_selection()'s no-op-if-unchanged behaviour.
+        """
+        new_selection = {p for p in periods if p in self.period_order}
+        if new_selection == self.selected:
+            return
+        self.selected = new_selection
+        self.update()
+        ordered_selection = [p for p in self.period_order if p in self.selected]
+        self.periodSelectionChanged.emit(ordered_selection)

@@ -405,3 +405,184 @@ def test_clear_area_selection_when_already_clear_is_a_no_op(dock):
     assert dock.selected_area is None
     dock._clear_area_selection()  # should not raise, should not change message unexpectedly
     assert dock.area_status_label.text() == "No area filter applied."
+
+# --- fetch creates a new layer every time, never overwrites --------------
+
+def test_fetch_creates_new_layer_each_call_no_removal(dock, fake_qgis_core, monkeypatch):
+    dock.category_selector.setCurrentText("Pottery")
+    dock.run_query()
+
+    created_layers = []
+
+    def _fake_export_layer(gdf, name, columns=None):
+        mock_layer = MagicMock(name=f"layer-{name}")
+        mock_layer.id.return_value = f"id-{len(created_layers)}"
+        created_layers.append((name, mock_layer))
+        return mock_layer
+
+    monkeypatch.setattr("aada_explorer.export.export_layer", _fake_export_layer)
+
+    dock.fetch_to_map_layer()
+    dock.fetch_to_map_layer()
+
+    assert len(created_layers) == 2
+    add_calls = fake_qgis_core.QgsProject.instance.return_value.addMapLayer.call_args_list
+    assert len(add_calls) == 2
+    # Neither call should have triggered a removeMapLayer -- fetch never
+    # removes previously fetched layers.
+    fake_qgis_core.QgsProject.instance.return_value.removeMapLayer.assert_not_called()
+
+
+def test_fetch_layer_name_reflects_active_filters(dock, fake_qgis_core, monkeypatch):
+    dock.search_box.setText("axe")
+    dock.category_selector.setCurrentText("Stone tools")
+    dock.run_query()
+
+    captured_names = []
+
+    def _fake_export_layer(gdf, name, columns=None):
+        captured_names.append(name)
+        return MagicMock()
+
+    monkeypatch.setattr("aada_explorer.export.export_layer", _fake_export_layer)
+
+    dock.fetch_to_map_layer()
+
+    assert captured_names[0] == "AADA: axe · Stone tools"
+
+
+def test_fetch_status_label_confirms_fetch_not_staleness(dock, fake_qgis_core, monkeypatch):
+    dock.category_selector.setCurrentText("Pottery")
+    dock.run_query()
+    monkeypatch.setattr("aada_explorer.export.export_layer", lambda gdf, name, columns=None: MagicMock())
+
+    dock.fetch_to_map_layer()
+
+    assert "Fetched" in dock.fetch_status_label.text()
+    assert "stale" not in dock.fetch_status_label.text().lower()
+
+
+def test_changing_filters_after_fetch_does_not_alter_status_label(dock, fake_qgis_core, monkeypatch):
+    # Staleness tracking was removed entirely -- confirm changing a
+    # filter after a fetch does NOT mutate the fetch_status_label (no
+    # more "out of date" warning mechanism).
+    dock.category_selector.setCurrentText("Pottery")
+    dock.run_query()
+    monkeypatch.setattr("aada_explorer.export.export_layer", lambda gdf, name, columns=None: MagicMock())
+    dock.fetch_to_map_layer()
+
+    label_after_fetch = dock.fetch_status_label.text()
+    dock.search_box.setText("axe")
+    dock.run_query()
+
+    assert dock.fetch_status_label.text() == label_after_fetch
+
+
+# --- clear all filters -----------------------------------------------------
+
+def test_clear_all_filters_resets_everything(dock):
+    dock.search_box.setText("axe")
+    dock.category_selector.setCurrentText("Stone tools")
+    dock.selected_periods = ["Viking period"]
+    dock.timeline.selected = {"Viking period"}
+    dock.selected_area = MagicMock()  # stand-in shapely polygon
+    dock.area_status_label.setText("Area filter active: 1 feature(s) from 'X'.")
+
+    dock.clear_all_filters()
+
+    assert dock.search_box.text() == ""
+    assert dock.category_selector.currentText() == ALL_CATEGORIES_LABEL
+    assert dock.selected_periods == []
+    assert dock.timeline.selected == set()
+    assert dock.selected_area is None
+    assert dock.area_status_label.text() == "No area filter applied."
+
+
+def test_clear_all_filters_restores_full_results(dock):
+    dock.category_selector.setCurrentText("Stone tools")
+    dock.run_query()
+    assert len(dock.current_result) < 4  # narrowed
+
+    dock.clear_all_filters()
+
+    assert len(dock.current_result) == 4  # back to full dataset
+
+
+def test_clear_all_filters_updates_fields_list_to_base_fields(dock):
+    from aada_explorer.category_fields import BASE_FIELDS
+    dock.category_selector.setCurrentText("Stone tools")
+    dock.clear_all_filters()
+    assert dock.current_display_fields == BASE_FIELDS
+
+
+# --- use current map view --------------------------------------------------
+
+def test_use_map_view_sets_area_from_canvas_extent_same_crs(dock, fake_qgis_utils, fake_qgis_core, monkeypatch):
+    fake_extent = MagicMock()
+    fake_extent.xMinimum.return_value = 21.0
+    fake_extent.yMinimum.return_value = 60.0
+    fake_extent.xMaximum.return_value = 22.0
+    fake_extent.yMaximum.return_value = 61.0
+
+    fake_canvas = MagicMock()
+    fake_canvas.extent.return_value = fake_extent
+    fake_canvas.mapSettings.return_value.destinationCrs.return_value.authid.return_value = "EPSG:4326"
+    fake_qgis_utils.iface.mapCanvas.return_value = fake_canvas
+
+    fake_qgis_core.QgsCoordinateReferenceSystem.return_value.authid.return_value = "EPSG:4326"
+
+    dock._on_use_map_view()
+
+    assert dock.selected_area is not None
+    assert "current map view" in dock.area_status_label.text().lower()
+    # No transform should have been constructed since CRS already matches
+    fake_qgis_core.QgsCoordinateTransform.assert_not_called()
+
+
+def test_use_map_view_transforms_when_crs_differs(dock, fake_qgis_utils, fake_qgis_core, monkeypatch):
+    fake_extent = MagicMock()
+    fake_canvas = MagicMock()
+    fake_canvas.extent.return_value = fake_extent
+    fake_canvas.mapSettings.return_value.destinationCrs.return_value.authid.return_value = "EPSG:3067"
+    fake_qgis_utils.iface.mapCanvas.return_value = fake_canvas
+
+    fake_qgis_core.QgsCoordinateReferenceSystem.return_value.authid.return_value = "EPSG:4326"
+
+    transformed_extent = MagicMock()
+    transformed_extent.xMinimum.return_value = 21.0
+    transformed_extent.yMinimum.return_value = 60.0
+    transformed_extent.xMaximum.return_value = 22.0
+    transformed_extent.yMaximum.return_value = 61.0
+    fake_qgis_core.QgsCoordinateTransform.return_value.transformBoundingBox.return_value = transformed_extent
+
+    dock._on_use_map_view()
+
+    fake_qgis_core.QgsCoordinateTransform.assert_called_once()
+    assert dock.selected_area is not None
+
+
+def test_use_map_view_failure_shows_error_not_crash(dock, fake_qgis_utils):
+    fake_qgis_utils.iface.mapCanvas.side_effect = RuntimeError("no canvas")
+    dock._on_use_map_view()
+    assert dock.selected_area is None
+    assert "failed to read current map view" in dock.area_status_label.text().lower()
+
+
+# --- era buttons -------------------------------------------------------------
+
+def test_era_button_stone_age_selects_correct_periods(dock):
+    from aada_explorer.temporal import get_periods_for_era
+    dock._on_era_button_clicked("Stone Age")
+    expected = set(get_periods_for_era("Stone Age"))
+    assert dock.timeline.selected == expected
+
+
+def test_era_button_iron_age_selects_correct_periods_and_triggers_query(dock):
+    from aada_explorer.temporal import get_periods_for_era
+    dock._on_era_button_clicked("Iron Age")
+    assert dock.selected_periods == [p for p in dock.timeline.period_order if p in get_periods_for_era("Iron Age")]
+
+
+def test_era_buttons_exist_for_all_three_eras(dock):
+    from aada_explorer.temporal import ERA_ORDER
+    assert set(dock.era_buttons.keys()) == set(ERA_ORDER)

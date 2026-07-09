@@ -271,3 +271,96 @@ def export_layer(
     # default point symbology applies. See module docstring.
 
     return layer
+
+# ---------------------------------------------------------------------------
+# Layer naming helper (used by qgis_plugin's fetch-to-map-layer button,
+# but pure Python / no PyQGIS -- reusable by any future frontend that
+# wants a readable label for a given filter combination, e.g. a GeoNode
+# dataset title or a web UI result-tab name)
+# ---------------------------------------------------------------------------
+
+LAYER_NAME_PREFIX = "AADA"
+MAX_TEXT_COMPONENT_LENGTH = 40
+MAX_CATEGORY_COMPONENTS_LISTED = 3
+MAX_PERIOD_COMPONENTS_LISTED = 3
+
+
+def _truncate(value: str, max_length: int) -> str:
+    value = value.strip()
+    if len(value) <= max_length:
+        return value
+    return value[: max_length - 1].rstrip() + "…"
+
+
+def build_result_layer_name(
+    text: Optional[str] = None,
+    categories=None,
+    periods=None,
+    area=None,
+    prefix: str = LAYER_NAME_PREFIX,
+) -> str:
+    """
+    Build a short, human-readable layer name from the same filter
+    arguments aada_explorer.query.query() accepts, so a fetched result
+    layer's name in the QGIS Layers panel (or any future frontend's
+    result-tab label) reflects what was actually searched for, rather
+    than a generic "AADA Explorer results" name shared by every fetch.
+
+    Parameters
+    ----------
+    text : str, optional
+        Search text, as passed to query()'s `text` argument. Truncated
+        to MAX_TEXT_COMPONENT_LENGTH characters (with a trailing "…") if
+        longer, and has internal whitespace/newlines collapsed.
+    categories : str or sequence of str, optional
+        As passed to query()'s `categories` argument. Up to
+        MAX_CATEGORY_COMPONENTS_LISTED are listed by name (comma-
+        separated); beyond that, collapses to "<N> categories".
+    periods : str or sequence of str, optional
+        As passed to query()'s `periods` argument. Same collapsing rule
+        as categories, using MAX_PERIOD_COMPONENTS_LISTED.
+    area : shapely.geometry.Polygon or MultiPolygon, optional
+        As passed to query()'s `area` argument. Cannot be meaningfully
+        stringified (it's a shape, not a label) -- contributes the
+        literal word "area" to the name if not None, just to flag that
+        a spatial filter was active.
+    prefix : str
+        Prepended to the name, followed by ": ". Defaults to "AADA".
+
+    Returns
+    -------
+    str
+        e.g. "AADA: kirves · Pottery · Viking period" or
+        "AADA: All results" if every argument is None.
+    """
+    components = []
+
+    if text is not None and text.strip():
+        cleaned_text = " ".join(text.split())  # collapse whitespace/newlines
+        components.append(_truncate(cleaned_text, MAX_TEXT_COMPONENT_LENGTH))
+
+    if categories is not None:
+        category_list = [categories] if isinstance(categories, str) else list(categories)
+        category_list = [c for c in category_list if c]  # drop empty/None entries
+        if category_list:
+            if len(category_list) <= MAX_CATEGORY_COMPONENTS_LISTED:
+                components.append(", ".join(category_list))
+            else:
+                components.append(f"{len(category_list)} categories")
+
+    if periods is not None:
+        period_list = [periods] if isinstance(periods, str) else list(periods)
+        period_list = [p for p in period_list if p]
+        if period_list:
+            if len(period_list) <= MAX_PERIOD_COMPONENTS_LISTED:
+                components.append(", ".join(period_list))
+            else:
+                components.append(f"{len(period_list)} periods")
+
+    if area is not None:
+        components.append("area")
+
+    if not components:
+        return f"{prefix}: All results"
+
+    return f"{prefix}: " + " · ".join(components)

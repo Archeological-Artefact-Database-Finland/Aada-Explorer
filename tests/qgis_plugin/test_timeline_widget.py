@@ -164,3 +164,40 @@ def test_zero_radius_marker_still_has_click_tolerance(timeline):
     from PyQt5.QtCore import QPoint as QP
     found = timeline._marker_at_pos(QP(marker_x, marker_y))
     assert found == "Viking period"
+
+# --- select_periods() (era buttons) --------------------------------------
+
+def test_select_periods_replaces_current_selection(timeline, qtbot):
+    timeline.selected = {"Merovingian period"}
+    with qtbot.waitSignal(timeline.periodSelectionChanged, timeout=1000) as blocker:
+        timeline.select_periods(["Viking period", "Crusade period"])
+    assert blocker.args == [["Viking period", "Crusade period"]]
+    assert timeline.selected == {"Viking period", "Crusade period"}
+    assert "Merovingian period" not in timeline.selected
+
+
+def test_select_periods_orders_by_period_order_not_input_order(timeline, qtbot):
+    with qtbot.waitSignal(timeline.periodSelectionChanged, timeout=1000) as blocker:
+        timeline.select_periods(["Crusade period", "Viking period"])  # reversed input
+    assert blocker.args == [["Viking period", "Crusade period"]]  # PERIOD_ORDER order
+
+
+def test_select_periods_ignores_unknown_periods(timeline, qtbot):
+    with qtbot.waitSignal(timeline.periodSelectionChanged, timeout=1000) as blocker:
+        timeline.select_periods(["Viking period", "Not A Real Period"])
+    assert blocker.args == [["Viking period"]]
+    assert "Not A Real Period" not in timeline.selected
+
+
+def test_select_periods_no_emit_if_selection_unchanged(timeline, qtbot):
+    timeline.selected = {"Viking period"}
+    with qtbot.assertNotEmitted(timeline.periodSelectionChanged, wait=200):
+        timeline.select_periods(["Viking period"])
+
+
+def test_select_periods_empty_list_clears_selection(timeline, qtbot):
+    timeline.selected = {"Viking period"}
+    with qtbot.waitSignal(timeline.periodSelectionChanged, timeout=1000) as blocker:
+        timeline.select_periods([])
+    assert blocker.args == [[]]
+    assert timeline.selected == set()

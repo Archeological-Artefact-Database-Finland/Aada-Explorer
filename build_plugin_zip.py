@@ -8,7 +8,7 @@ QGIS's Plugin Manager -> "Install from ZIP" flow.
 WHAT THIS DOES
 ---------------
 1. Copies qgis_plugin/ (metadata.txt, __init__.py, plugin.py,
-   dock_widget.py, resources/) into a staging folder named after the
+   dock_widget.py, resources/)  into a staging folder named after the
    plugin's TECHNICAL name (PLUGIN_TECHNICAL_NAME below) -- this name is
    what becomes the installed folder name under QGIS's plugins directory,
    and MUST be the sole top-level folder inside the zip.
@@ -47,7 +47,7 @@ import zipfile
 # CONFIG -- edit these if your layout differs
 # ---------------------------------------------------------------------------
 
-REPO_ROOT = os.path.expanduser("~/Documents/gisaada")
+REPO_ROOT = os.path.expanduser("~/Documents/GitHub/Aada-Explorer")
 QGIS_PLUGIN_SOURCE_DIR = os.path.join(REPO_ROOT, "qgis_plugin")
 CORE_PACKAGE_SOURCE_DIR = os.path.join(REPO_ROOT, "aada_explorer")
 

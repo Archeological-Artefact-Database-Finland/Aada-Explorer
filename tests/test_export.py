@@ -28,6 +28,7 @@ from shapely.geometry import Point
 from aada_explorer.export import (
     results_to_geodataframe,
     export_layer,
+    build_result_layer_name,
     DEFAULT_ATTRIBUTE_COLUMNS,
 )
 from aada_explorer.geometry import MissingCoordinateError, WORKING_EPSG
@@ -218,10 +219,45 @@ def test_export_layer_requires_crs():
         export_layer(gdf, "Test layer")
 
 
-def test_export_layer_raises_runtime_error_without_qgis_installed():
-    # No fake_qgis_core fixture here -- qgis.core genuinely isn't
-    # importable in a plain pytest environment, so this exercises the
-    # real ImportError -> RuntimeError path.
+def test_export_layer_raises_runtime_error_without_qgis_installed(monkeypatch):
+    """
+    export_layer() should raise RuntimeError (not crash uninformatively)
+    when qgis.core genuinely can't be imported.
+
+    NOTE: qgis.core may already be present in sys.modules as a fake/mock
+    module by the time this test runs, if tests/qgis_plugin/conftest.py
+    has already been imported in this same pytest session (it installs
+    fake qgis.* modules at IMPORT time, which is global, process-wide
+    sys.modules state -- see that conftest.py's own docstring). Relying
+    on qgis genuinely being absent from the ambient environment made this
+    test's pass/fail outcome depend on test execution order, which is
+    exactly what happened here. Instead, explicitly remove any qgis.*
+    entries from sys.modules for the duration of this test via
+    monkeypatch.delitem (auto-restored after), so this test is correct
+    regardless of what ran before it in the same session.
+    """
+    qgis_related_modules = [
+        name for name in list(sys.modules)
+        if name == "qgis" or name.startswith("qgis.")
+    ]
+    for name in qgis_related_modules:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    # Also block a FRESH import from finding a real qgis package on
+    # sys.path, in case one genuinely is installed (e.g. this test suite
+    # ever runs inside QGIS's own bundled Python). This is a stronger
+    # guarantee than clearing sys.modules alone, which only removes any
+    # PREVIOUSLY cached import.
+    import builtins
+    real_import = builtins.__import__
+
+    def _blocking_import(name, *args, **kwargs):
+        if name == "qgis" or name.startswith("qgis."):
+            raise ImportError(f"'{name}' is blocked for this test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _blocking_import)
+
     gdf = _sample_geo_df()
     with pytest.raises(RuntimeError):
         export_layer(gdf, "Test layer")
@@ -231,3 +267,75 @@ def test_export_layer_missing_requested_column_raises_key_error(fake_qgis_core):
     gdf = _sample_geo_df()
     with pytest.raises(KeyError):
         export_layer(gdf, "Test layer", columns=["Not A Real Column"])
+
+def test_layer_name_with_no_filters():
+    assert build_result_layer_name() == "AADA: All results"
+
+
+def test_layer_name_with_text_only():
+    assert build_result_layer_name(text="kirves") == "AADA: kirves"
+
+
+def test_layer_name_with_text_and_category():
+    name = build_result_layer_name(text="kirves", categories="Stone tools")
+    assert name == "AADA: kirves · Stone tools"
+
+
+def test_layer_name_collapses_whitespace_in_text():
+    name = build_result_layer_name(text="  kirves   ware  ")
+    assert name == "AADA: kirves ware"
+
+
+def test_layer_name_truncates_long_text():
+    long_text = "a" * 100
+    name = build_result_layer_name(text=long_text)
+    assert name.endswith("…")
+    assert len(name) < len(long_text) + len("AADA: ")
+
+
+def test_layer_name_lists_few_categories_by_name():
+    name = build_result_layer_name(categories=["Pottery", "Stone tools"])
+    assert name == "AADA: Pottery, Stone tools"
+
+
+def test_layer_name_collapses_many_categories_to_count():
+    many_categories = ["Pottery", "Stone tools", "Bronze objects", "Beads"]
+    name = build_result_layer_name(categories=many_categories)
+    assert name == "AADA: 4 categories"
+
+
+def test_layer_name_lists_few_periods_by_name():
+    name = build_result_layer_name(periods=["Viking period", "Crusade period"])
+    assert name == "AADA: Viking period, Crusade period"
+
+
+def test_layer_name_collapses_many_periods_to_count():
+    many_periods = ["m1", "m2", "m3", "n1", "n2"]
+    name = build_result_layer_name(periods=many_periods)
+    assert name == "AADA: 5 periods"
+
+
+def test_layer_name_includes_area_marker():
+    from shapely.geometry import Polygon
+    box = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
+    name = build_result_layer_name(area=box)
+    assert name == "AADA: area"
+
+
+def test_layer_name_combines_all_four_filter_types():
+    from shapely.geometry import Polygon
+    box = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
+    name = build_result_layer_name(
+        text="kirves", categories="Stone tools", periods=["Viking period"], area=box
+    )
+    assert name == "AADA: kirves · Stone tools · Viking period · area"
+
+
+def test_layer_name_ignores_empty_string_text():
+    assert build_result_layer_name(text="") == "AADA: All results"
+    assert build_result_layer_name(text="   ") == "AADA: All results"
+
+
+def test_layer_name_custom_prefix():
+    name = build_result_layer_name(text="kirves", prefix="Search")
+    assert name == "Search: kirves"

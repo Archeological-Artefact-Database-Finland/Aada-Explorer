@@ -90,9 +90,13 @@ from .query import (
 # ---------------------------------------------------------------------------
 from .temporal import (
     PERIOD_ORDER,
+    ERA_ORDER,
     PHASE_LABELS,
+    ERA_PERIODS,
     filter_by_period,
     get_period_density,
+    get_periods_for_era,
+    get_era_for_period,
 )
 
 # ---------------------------------------------------------------------------
@@ -121,6 +125,7 @@ from .export import (
     DEFAULT_ATTRIBUTE_COLUMNS,
     results_to_geodataframe,
     export_layer,
+    build_result_layer_name,
 )
 
 # ---------------------------------------------------------------------------
@@ -148,7 +153,9 @@ __all__ = [
     "DEFAULT_SEARCH_FIELDS", "FINNISH_TYPE_FIELDS",
     "search_text", "filter_by_category", "query",
     # temporal
-    "PERIOD_ORDER", "PHASE_LABELS", "filter_by_period", "get_period_density",
+    "PERIOD_ORDER", "PHASE_LABELS", "ERA_PERIODS", "ERA_ORDER",
+    "filter_by_period", "get_period_density",
+    "get_periods_for_era", "get_era_for_period",
     # category_fields
     "BASE_FIELDS", "DEFAULT_EXTRA_FIELDS", "CATEGORY_FIELD_MAP",
     "get_extra_fields_for_category", "get_display_fields_for_category",
@@ -156,6 +163,7 @@ __all__ = [
     "DataProvider", "LocalCsvProvider",
     # export
     "DEFAULT_ATTRIBUTE_COLUMNS", "results_to_geodataframe", "export_layer",
+    "build_result_layer_name",
     # runtime geopackege
     "get_or_build_runtime_geopackage"
     # spatial

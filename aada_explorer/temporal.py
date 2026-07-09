@@ -82,6 +82,9 @@ PERIOD_ORDER: List[str] = [
     "r2",
 ]
 
+# Display order for era-selector UI buttons (chronological).
+ERA_ORDER: List[str] = ["Stone Age", "Bronze Age", "Iron Age"]
+
 # Sanity check: PERIOD_ORDER and DATING_PERIOD_FIELDS must contain exactly
 # the same set of columns (order may differ; membership must not).
 assert set(PERIOD_ORDER) == set(DATING_PERIOD_FIELDS), (
@@ -95,6 +98,95 @@ PHASE_LABELS: Dict[str, str] = {
     "BA": "Bronze Age",
     "IA": "Iron Age",
 }
+
+# ---------------------------------------------------------------------------
+# ERA_PERIODS -- broad-era grouping of PERIOD_ORDER columns
+# ---------------------------------------------------------------------------
+#
+# Lets a UI offer "select the whole Stone Age / Bronze Age / Iron Age"
+# as a single click, for users who aren't familiar with (or don't care
+# to distinguish between) the finer-grained sub-period columns. Derived
+# directly from the AADA README's own dating-code table -- the same
+# source PERIOD_ORDER itself was built from -- so the three era lists
+# below use exactly the columns that table associates with each period.
+#
+# The module-level assertion after this dict guarantees ERA_PERIODS
+# exactly partitions PERIOD_ORDER (every column assigned to exactly one
+# era, no gaps, no overlaps) -- if PERIOD_ORDER is ever extended without
+# updating ERA_PERIODS to match, that assertion fails loudly at import
+# time rather than letting the era buttons silently miss a column.
+
+ERA_PERIODS: Dict[str, List[str]] = {
+    "Stone Age": ["m1", "m2", "m3", "n1", "n2", "n3", "n4"],
+    "Bronze Age": ["p1", "Mon1", "Mon2", "Mon3", "p2", "Mon4", "Mon5", "Mon6"],
+    "Iron Age": [
+        "r1",
+        "Preroman IA", "Early Roman IA", "Late Roman IA",
+        "Migration period", "Merovingian period", "Viking period",
+        "Crusade period", "1100-1300", "1400-1500",
+        "r2",
+    ],
+}
+
+_era_periods_flat = [p for periods in ERA_PERIODS.values() for p in periods]
+assert set(_era_periods_flat) == set(PERIOD_ORDER), (
+    "ERA_PERIODS must exactly partition PERIOD_ORDER: "
+    f"missing from ERA_PERIODS={set(PERIOD_ORDER) - set(_era_periods_flat)}, "
+    f"extra in ERA_PERIODS={set(_era_periods_flat) - set(PERIOD_ORDER)}"
+)
+assert len(_era_periods_flat) == len(set(_era_periods_flat)), (
+    "ERA_PERIODS has a period column listed under more than one era"
+)
+assert set(ERA_ORDER) == set(ERA_PERIODS.keys()), (
+    "ERA_ORDER must list exactly the same eras as ERA_PERIODS's keys"
+)
+
+
+def get_periods_for_era(era_name: str) -> List[str]:
+    """
+    Return the list of PERIOD_ORDER column names belonging to a given
+    broad era ("Stone Age", "Bronze Age", or "Iron Age"), in PERIOD_ORDER
+    order (not ERA_PERIODS's own dict insertion order, which doesn't
+    matter but this does, for consistent UI marker ordering).
+
+    Raises
+    ------
+    KeyError
+        If era_name is not one of ERA_PERIODS's keys.
+    """
+    if era_name not in ERA_PERIODS:
+        raise KeyError(
+            f"get_periods_for_era() got unrecognised era '{era_name}'; "
+            f"expected one of {ERA_ORDER}"
+        )
+    era_set = set(ERA_PERIODS[era_name])
+    return [p for p in PERIOD_ORDER if p in era_set]
+
+
+def get_era_for_period(period_name: str) -> str:
+    """
+    Reverse lookup: return the broad era name a given PERIOD_ORDER
+    column belongs to.
+
+    Raises
+    ------
+    KeyError
+        If period_name is not a recognised PERIOD_ORDER column.
+    """
+    if period_name not in PERIOD_ORDER:
+        raise KeyError(
+            f"get_era_for_period() got unrecognised period column "
+            f"'{period_name}'; expected one of schema.DATING_PERIOD_FIELDS"
+        )
+    for era_name, periods in ERA_PERIODS.items():
+        if period_name in periods:
+            return era_name
+    raise AssertionError(
+        f"Unreachable: '{period_name}' is in PERIOD_ORDER but not found in "
+        "any ERA_PERIODS entry -- this should be impossible given the "
+        "module-level partition assertion above; if you see this, "
+        "ERA_PERIODS and PERIOD_ORDER have gone out of sync."
+    )
 
 
 # ---------------------------------------------------------------------------
