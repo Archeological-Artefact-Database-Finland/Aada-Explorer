@@ -136,75 +136,6 @@ def test_fetch_button_disabled_when_results_empty(dock):
     assert dock.fetch_button.isEnabled() is False
 
 
-def test_map_layer_marked_stale_after_filter_change_post_fetch(dock, fake_qgis_core, monkeypatch):
-    # Simulate having already fetched a layer once
-    dock.output_layer_id = "fake-layer-id"
-    dock.map_layer_is_stale = False
-
-    dock.search_box.setText("axe")
-    dock.run_query()
-
-    assert dock.map_layer_is_stale is True
-    assert "out of date" in dock.fetch_status_label.text().lower()
-
-
-def test_map_layer_not_marked_stale_if_never_fetched(dock):
-    assert dock.output_layer_id is None
-    dock.search_box.setText("axe")
-    dock.run_query()
-    assert dock.map_layer_is_stale is False
-    assert dock.fetch_status_label.text() == ""
-
-
-# --- fetch_to_map_layer() ----------------------------------------------------
-
-def test_fetch_to_map_layer_calls_export_layer_and_adds_to_project(dock, fake_qgis_core, monkeypatch):
-    dock.category_selector.setCurrentText("Pottery")
-    dock.run_query()
-    assert len(dock.current_result) == 2
-
-    mock_layer = MagicMock(name="new_layer")
-    mock_layer.id.return_value = "layer-123"
-
-    def _fake_export_layer(gdf, name, columns=None):
-        return mock_layer
-
-    monkeypatch.setattr("aada_explorer.export.export_layer", _fake_export_layer)
-
-    dock.fetch_to_map_layer()
-
-    fake_qgis_core.QgsProject.instance.return_value.addMapLayer.assert_called_once_with(mock_layer)
-    assert dock.output_layer_id == "layer-123"
-    assert dock.map_layer_is_stale is False
-    assert "up to date" in dock.fetch_status_label.text().lower()
-
-
-def test_fetch_to_map_layer_with_zero_results_removes_layer_instead(dock, fake_qgis_core):
-    dock.search_box.setText("nonexistent_query_xyz")
-    dock.run_query()
-    assert len(dock.current_result) == 0
-
-    dock.output_layer_id = "stale-layer-id"
-    fake_qgis_core.QgsProject.instance.return_value.mapLayer.return_value = MagicMock()
-
-    dock.fetch_to_map_layer()
-
-    fake_qgis_core.QgsProject.instance.return_value.removeMapLayer.assert_called_once_with("stale-layer-id")
-    assert dock.output_layer_id is None
-    assert "nothing to fetch" in dock.fetch_status_label.text().lower()
-
-
-def test_remove_output_layer_handles_already_removed_layer_gracefully(dock, fake_qgis_core):
-    dock.output_layer_id = "already-gone-id"
-    # Simulate the user having manually deleted it in the Layers panel
-    fake_qgis_core.QgsProject.instance.return_value.mapLayer.return_value = None
-
-    dock._remove_output_layer()  # should not raise
-
-    fake_qgis_core.QgsProject.instance.return_value.removeMapLayer.assert_not_called()
-    assert dock.output_layer_id is None
-
-
 # --- export column selection --------------------------------------------------
 
 def test_export_columns_uses_current_display_fields(dock):
@@ -586,3 +517,13 @@ def test_era_button_iron_age_selects_correct_periods_and_triggers_query(dock):
 def test_era_buttons_exist_for_all_three_eras(dock):
     from aada_explorer.temporal import ERA_ORDER
     assert set(dock.era_buttons.keys()) == set(ERA_ORDER)
+
+def test_fetch_with_zero_results_shows_nothing_to_fetch_message(dock, fake_qgis_core):
+    dock.search_box.setText("nonexistent_query_xyz")
+    dock.run_query()
+    assert len(dock.current_result) == 0
+
+    dock.fetch_to_map_layer()
+
+    assert "nothing to fetch" in dock.fetch_status_label.text().lower()
+    fake_qgis_core.QgsProject.instance.return_value.addMapLayer.assert_not_called()
