@@ -13,6 +13,10 @@ from aada_explorer.temporal import (
     filter_by_period,
     get_period_density,
     PERIOD_ORDER,
+    ERA_PERIODS,
+    ERA_ORDER,
+    get_periods_for_era,
+    get_era_for_period
 )
 
 
@@ -144,3 +148,68 @@ def test_density_valid_but_absent_column_warns_and_reports_zero():
     with pytest.warns(UserWarning):
         density = get_period_density(df, include_unspecified=False)
     assert density["Migration period"] == 0
+
+# --- ERA_PERIODS structural integrity ------------------------------------------
+
+def test_era_periods_exactly_partitions_period_order():
+    flattened = [p for periods in ERA_PERIODS.values() for p in periods]
+    assert set(flattened) == set(PERIOD_ORDER)
+    assert len(flattened) == len(set(flattened))  # no column listed twice
+
+
+def test_era_order_matches_era_periods_keys():
+    assert set(ERA_ORDER) == set(ERA_PERIODS.keys())
+
+
+def test_era_order_is_chronological():
+    assert ERA_ORDER == ["Stone Age", "Bronze Age", "Iron Age"]
+
+
+# --- get_periods_for_era() -----------------------------------------------------
+
+def test_get_periods_for_era_stone_age():
+    periods = get_periods_for_era("Stone Age")
+    assert "m1" in periods
+    assert "n4" in periods
+    assert "Viking period" not in periods
+
+
+def test_get_periods_for_era_iron_age():
+    periods = get_periods_for_era("Iron Age")
+    assert "Viking period" in periods
+    assert "r1" in periods
+    assert "m1" not in periods
+
+
+def test_get_periods_for_era_preserves_period_order_sequence():
+    periods = get_periods_for_era("Bronze Age")
+    # Should appear in the same relative order as in PERIOD_ORDER, not
+    # ERA_PERIODS's own dict insertion order.
+    expected_order = [p for p in PERIOD_ORDER if p in ERA_PERIODS["Bronze Age"]]
+    assert periods == expected_order
+
+
+def test_get_periods_for_era_unknown_era_raises_key_error():
+    with pytest.raises(KeyError):
+        get_periods_for_era("Not A Real Era")
+
+
+# --- get_era_for_period() (reverse lookup) -------------------------------------
+
+def test_get_era_for_period_known_periods():
+    assert get_era_for_period("m1") == "Stone Age"
+    assert get_era_for_period("p2") == "Bronze Age"
+    assert get_era_for_period("Viking period") == "Iron Age"
+
+
+def test_get_era_for_period_unknown_period_raises_key_error():
+    with pytest.raises(KeyError):
+        get_era_for_period("Not A Real Period")
+
+
+def test_get_era_for_period_is_consistent_with_get_periods_for_era():
+    # Round-trip check: every period in every era's list should map back
+    # to that same era via the reverse lookup.
+    for era_name in ERA_ORDER:
+        for period in get_periods_for_era(era_name):
+            assert get_era_for_period(period) == era_name

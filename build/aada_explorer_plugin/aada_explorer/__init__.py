@@ -62,12 +62,23 @@ from .schema import (
     load_master_data,
     diff_columns_against_csv,
 )
+# ---------------------------------------------------------------------------
+# crs_config.py -- the working CRS as a genuinely live, changeable global
+# ---------------------------------------------------------------------------
+from .crs_config import (
+    DEFAULT_WORKING_EPSG,
+    get_working_epsg,
+    set_working_epsg,
+    reset_working_epsg,
+    temporary_working_epsg,
+)
 
 # ---------------------------------------------------------------------------
 # geometry.py -- point geometry construction, runtime GeoPackage I/O
 # ---------------------------------------------------------------------------
 from .geometry import (
-    WORKING_EPSG,
+    SOURCE_WGS84_EPSG,
+    SOURCE_KKJ_EPSG,
     MissingCoordinateError,
     build_point_geometry,
     save_runtime_geopackage,
@@ -90,9 +101,13 @@ from .query import (
 # ---------------------------------------------------------------------------
 from .temporal import (
     PERIOD_ORDER,
+    ERA_ORDER,
     PHASE_LABELS,
+    ERA_PERIODS,
     filter_by_period,
     get_period_density,
+    get_periods_for_era,
+    get_era_for_period,
 )
 
 # ---------------------------------------------------------------------------
@@ -121,6 +136,7 @@ from .export import (
     DEFAULT_ATTRIBUTE_COLUMNS,
     results_to_geodataframe,
     export_layer,
+    build_result_layer_name,
 )
 
 # ---------------------------------------------------------------------------
@@ -142,13 +158,19 @@ __all__ = [
     "SchemaValidationError", "validate_schema", "load_master_data",
     "diff_columns_against_csv",
     # geometry
-    "WORKING_EPSG", "MissingCoordinateError",
+    # crs_config
+    "DEFAULT_WORKING_EPSG", "get_working_epsg", "set_working_epsg",
+    "reset_working_epsg", "temporary_working_epsg",
+    # geometry
+    "SOURCE_WGS84_EPSG", "SOURCE_KKJ_EPSG", "MissingCoordinateError",
     "build_point_geometry", "save_runtime_geopackage", "load_runtime_geopackage",
     # query
     "DEFAULT_SEARCH_FIELDS", "FINNISH_TYPE_FIELDS",
     "search_text", "filter_by_category", "query",
     # temporal
-    "PERIOD_ORDER", "PHASE_LABELS", "filter_by_period", "get_period_density",
+    "PERIOD_ORDER", "PHASE_LABELS", "ERA_PERIODS", "ERA_ORDER",
+    "filter_by_period", "get_period_density",
+    "get_periods_for_era", "get_era_for_period",
     # category_fields
     "BASE_FIELDS", "DEFAULT_EXTRA_FIELDS", "CATEGORY_FIELD_MAP",
     "get_extra_fields_for_category", "get_display_fields_for_category",
@@ -156,6 +178,7 @@ __all__ = [
     "DataProvider", "LocalCsvProvider",
     # export
     "DEFAULT_ATTRIBUTE_COLUMNS", "results_to_geodataframe", "export_layer",
+    "build_result_layer_name",
     # runtime geopackege
     "get_or_build_runtime_geopackage"
     # spatial

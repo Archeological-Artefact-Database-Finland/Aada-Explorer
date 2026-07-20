@@ -1,11 +1,9 @@
 """
 tests/test_geometry.py
-=======================
+=========================
 Unit tests for aada_explorer.geometry.
 
 Run with: pytest tests/test_geometry.py -v
-(each function is also just a plain function -- feel free to call them
-directly in a notebook cell if you don't want to invoke pytest)
 """
 
 import geopandas as gpd
@@ -17,8 +15,8 @@ from aada_explorer.geometry import (
     save_runtime_geopackage,
     load_runtime_geopackage,
     MissingCoordinateError,
-    WORKING_EPSG,
 )
+from aada_explorer.crs_config import get_working_epsg, temporary_working_epsg
 
 
 def _sample_df():
@@ -41,7 +39,7 @@ def test_build_point_geometry_wgs84():
     df = _sample_df()
     gdf = build_point_geometry(df, coordinate_pair="wgs84")
     assert isinstance(gdf, gpd.GeoDataFrame)
-    assert gdf.crs.to_epsg() == WORKING_EPSG
+    assert gdf.crs.to_epsg() == get_working_epsg()
     assert len(gdf) == len(df)
     assert list(gdf.geometry.x) == list(df["X"])
     assert list(gdf.geometry.y) == list(df["Y"])
@@ -50,7 +48,7 @@ def test_build_point_geometry_wgs84():
 def test_build_point_geometry_kkj_reprojects_to_working_crs():
     df = _sample_df()
     gdf = build_point_geometry(df, coordinate_pair="kkj")
-    assert gdf.crs.to_epsg() == WORKING_EPSG
+    assert gdf.crs.to_epsg() == get_working_epsg()
     # After reprojection the coordinates should land in a plausible
     # lon/lat range for Finland, not raw KKJ metre values.
     assert gdf.geometry.x.between(19, 32).all()
@@ -93,8 +91,9 @@ def test_save_and_load_runtime_geopackage(tmp_path):
 
     reloaded = load_runtime_geopackage(written_path)
     assert isinstance(reloaded, gpd.GeoDataFrame)
-    assert reloaded.crs.to_epsg() == WORKING_EPSG
+    assert reloaded.crs.to_epsg() == get_working_epsg()
     assert len(reloaded) == len(df)
+
 
 def test_build_point_geometry_auto_mixed_rows_falls_back_to_kkj():
     """One row has full X/Y, one row is missing X but has full p/i --
@@ -111,7 +110,7 @@ def test_build_point_geometry_auto_mixed_rows_falls_back_to_kkj():
         "p": [6706000.0, 6672000.0],
     })
     gdf = build_point_geometry(df, coordinate_pair="auto")
-    assert gdf.crs.to_epsg() == WORKING_EPSG
+    assert gdf.crs.to_epsg() == get_working_epsg()
     assert len(gdf) == 2
     # Row order preserved
     assert list(gdf.index) == list(df.index)
@@ -138,6 +137,7 @@ def test_build_point_geometry_auto_raises_only_when_both_pairs_missing():
         build_point_geometry(df, coordinate_pair="auto")
     assert excinfo.value.bad_rows == [1]
 
+
 def test_build_point_geometry_auto_raises_key_error_when_no_coordinate_columns_exist():
     df = pd.DataFrame({
         "Phase": ["SA", "BA"],
@@ -147,6 +147,7 @@ def test_build_point_geometry_auto_raises_key_error_when_no_coordinate_columns_e
     })
     with pytest.raises(KeyError):
         build_point_geometry(df, coordinate_pair="auto")
+
 
 def test_build_point_geometry_on_missing_drop_excludes_incomplete_rows(capsys):
     df = pd.DataFrame({
@@ -160,7 +161,6 @@ def test_build_point_geometry_on_missing_drop_excludes_incomplete_rows(capsys):
     gdf = build_point_geometry(df, coordinate_pair="auto", on_missing="drop")
     assert len(gdf) == 2
     assert list(gdf["Site id"]) == [1, 3]
-    # A summary should have been printed, not silently swallowed
     captured = capsys.readouterr()
     assert "Dropping 1 row(s)" in captured.out
 
@@ -192,3 +192,42 @@ def test_build_point_geometry_drop_mode_row_order_preserved():
     })
     gdf = build_point_geometry(df, coordinate_pair="wgs84", on_missing="drop")
     assert list(gdf["Site id"]) == [1, 3]
+
+
+# --- working CRS configurability -------------------------------------------
+
+def test_build_point_geometry_respects_custom_working_crs():
+    df = pd.DataFrame({
+        "Phase": ["SA"], "Site id": [1], "Main number": [10],
+        "Category": ["Pottery"], "X": [22.2666], "Y": [60.4518],
+    })
+    with temporary_working_epsg(3067):  # ETRS-TM35FIN, Finland's grid
+        gdf = build_point_geometry(df, coordinate_pair="wgs84")
+        assert gdf.crs.to_epsg() == 3067
+        # ETRS-TM35FIN coordinates for Finland are large metre values,
+        # not small lon/lat degrees -- confirms an ACTUAL reprojection
+        # happened, not just a relabeled CRS tag.
+        assert gdf.geometry.iloc[0].x > 1000
+
+
+def test_wgs84_mode_actually_reprojects_when_working_crs_differs():
+    """
+    Regression test for a historical bug: previously, "wgs84" mode
+    passed the (then-frozen) WORKING_EPSG constant as the SOURCE CRS for
+    X/Y, so the reprojection check `source_epsg != working_epsg` always
+    compared WORKING_EPSG against itself -- always False, so
+    reprojection silently never fired even when it should have. This
+    test fails against the old buggy code and passes now that
+    SOURCE_WGS84_EPSG is a fixed, separate constant from the working CRS.
+    """
+    df = pd.DataFrame({
+        "Phase": ["SA"], "Site id": [1], "Main number": [10],
+        "Category": ["Pottery"], "X": [22.2666], "Y": [60.4518],
+    })
+    with temporary_working_epsg(3067):
+        gdf = build_point_geometry(df, coordinate_pair="wgs84")
+        x, y = gdf.geometry.iloc[0].x, gdf.geometry.iloc[0].y
+        # Raw WGS84 lon/lat would be ~22.27, ~60.45 -- if reprojection
+        # had silently failed to fire, these values would still look
+        # like small lon/lat degrees, not large ETRS-TM35FIN metres.
+        assert x > 1000 and y > 1000

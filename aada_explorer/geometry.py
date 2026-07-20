@@ -4,46 +4,45 @@ aada_explorer.geometry
 
 Point geometry construction for the AADA canonical schema.
 
-CRS DECISION
-------------
-X, Y (WGS84 / EPSG:4326) is the authoritative coordinate pair and the
-working CRS for the whole plugin. p, i (KKJ / EPSG:2393) is documented in
-schema.py for reference and cross-validation.
+CRS ARCHITECTURE
+------------------
+Two conceptually DIFFERENT things live here, deliberately kept separate:
+
+1. SOURCE_WGS84_EPSG / SOURCE_KKJ_EPSG (below): FIXED facts about what
+   the raw X/Y and p/i columns actually contain, per the AADA schema.
+   These must never change -- X/Y are WGS84 lon/lat and p/i are KKJ
+   (EPSG:2393) regardless of anything else, because that's what the
+   source data literally is.
+2. The WORKING CRS: the CONFIGURABLE target every output GeoDataFrame
+   gets reprojected to, defined in aada_explorer.crs_config and read via
+   get_working_epsg() -- never imported as a frozen constant, always
+   called live, so aada_explorer.crs_config.set_working_epsg() actually
+   takes effect everywhere immediately. See that module's docstring for
+   why a plain module constant was a bug, not just a style choice: it
+   previously caused "wgs84" mode to silently skip reprojection whenever
+   the working CRS differed from the (also frozen) 4326 default.
 
 Per-row fallback: some rows only carry one of the two coordinate pairs.
-build_point_geometry (in its default "auto" mode) uses X/Y where a row has
-both, and falls back to p/i -- reprojected to EPSG:4326 -- where a row is
-missing X or Y but has a complete p/i pair.
+build_point_geometry (in its default "auto" mode) uses X/Y where a row
+has both, and falls back to p/i where a row is missing X or Y but has a
+complete p/i pair. Both are reprojected to the CURRENT working CRS.
 
 MISSING COORDINATES: on_missing PARAMETER
 -------------------------------------------
 Every AADA row is EXPECTED to carry at least one complete coordinate
-pair. In practice, real extracts of master_data.csv currently contain
-rows with neither pair fully populated (see e.g. the 652-row case
-encountered against the real dataset). build_point_geometry's on_missing
-parameter controls how that's handled:
+pair. In practice, real extracts of master_data.csv contain rows with
+neither pair fully populated.
+  - on_missing="raise" (default): raise MissingCoordinateError.
+  - on_missing="drop": print a summary of dropped rows and proceed with
+    the remaining rows only.
 
-  - on_missing="raise" (default): raise MissingCoordinateError, as
-    before. Use this when you want to be strict, e.g. validating a fresh
-    export before treating it as the runtime source of truth.
-  - on_missing="drop": silently... not silently -- it prints/warns how
-    many rows were dropped and their index, then proceeds with the
-    remaining rows. This is what to use right now to unblock the
-    Phase 2.5 notebook prototyping while the missing-coordinate rows are
-    investigated separately (they are NOT fixed by this, only deferred).
-
-This is deliberately a visible, explicit choice at the call site rather
-than a silent default change, since geometry.py's existing behaviour
-(raise) is still the right choice for validating that a *clean, final*
-runtime GeoPackage has no coordinate gaps.
-
-ERROR SEMANTICS (unchanged)
-------------------------------
+ERROR SEMANTICS
+------------------
 - A required coordinate COLUMN not existing in the DataFrame at all is a
   shape/programmer error -> KeyError, regardless of on_missing.
 - A required coordinate column existing but having a null value for some
   row(s) is a data-completeness error -> MissingCoordinateError if
-  on_missing="raise", or a drop (with a printed/warned summary) if
+  on_missing="raise", or a drop (with a printed summary) if
   on_missing="drop".
 """
 
@@ -57,11 +56,18 @@ import pandas as pd
 from shapely.geometry import Point
 
 from .schema import COORDINATE_EPSG
+from .crs_config import get_working_epsg
 
-# Working CRS for the entire plugin: WGS84
-WORKING_CRS_KEY = "wgs84"
-WORKING_EPSG = COORDINATE_EPSG[WORKING_CRS_KEY]  # 4326
-KKJ_EPSG = COORDINATE_EPSG["kkj"]  # 2393
+# --- SOURCE CRS constants: fixed facts about the AADA schema's raw
+# coordinate columns. NEVER change these to "switch CRS" -- that's what
+# aada_explorer.crs_config.set_working_epsg() is for. These describe
+# what the data IS, not what you want it reprojected TO.
+SOURCE_WGS84_EPSG = COORDINATE_EPSG["wgs84"]  # 4326 -- X, Y columns
+SOURCE_KKJ_EPSG = COORDINATE_EPSG["kkj"]      # 2393 -- p, i columns
+
+# Deprecated alias, kept for backward compatibility with any code that
+# referenced the old name directly.
+KKJ_EPSG = SOURCE_KKJ_EPSG
 
 WGS84_COLS = ("X", "Y")
 KKJ_COLS = ("i", "p")  # i = easting, p = northing
@@ -96,20 +102,26 @@ def _cols_present(df: pd.DataFrame, cols) -> bool:
 
 
 def _row_mask_complete(df: pd.DataFrame, cols) -> pd.Series:
-    """
-    True where both columns in `cols` are present AND non-null for a row.
-    """
+    """True where both columns in `cols` are present AND non-null for a row."""
     x_col, y_col = cols
     if not _cols_present(df, cols):
         return pd.Series(False, index=df.index)
     return df[x_col].notna() & df[y_col].notna()
 
 
-def _points_from_pair(df: pd.DataFrame, x_col: str, y_col: str, epsg: int) -> gpd.GeoDataFrame:
+def _points_from_pair(df: pd.DataFrame, x_col: str, y_col: str, source_epsg: int) -> gpd.GeoDataFrame:
+    """
+    Build Point geometry from two columns known to be in `source_epsg`,
+    reprojecting to the CURRENT working CRS if they differ.
+    get_working_epsg() is called fresh here (not cached), so this always
+    reprojects to whatever the working CRS is AT CALL TIME -- this is
+    what makes crs_config.set_working_epsg() actually take effect.
+    """
     geometry = [Point(xy) for xy in zip(df[x_col], df[y_col])]
-    gdf = gpd.GeoDataFrame(df.copy(), geometry=geometry, crs=f"EPSG:{epsg}")
-    if epsg != WORKING_EPSG:
-        gdf = gdf.to_crs(epsg=WORKING_EPSG)
+    gdf = gpd.GeoDataFrame(df.copy(), geometry=geometry, crs=f"EPSG:{source_epsg}")
+    working_epsg = get_working_epsg()
+    if source_epsg != working_epsg:
+        gdf = gdf.to_crs(epsg=working_epsg)
     return gdf
 
 
@@ -127,32 +139,25 @@ def build_point_geometry(
         Validated AADA table (e.g. output of schema.load_master_data).
     coordinate_pair : {"auto", "wgs84", "kkj"}
         - "auto" (default): per row, use X/Y if both are present; fall
-          back to p/i (reprojected to EPSG:4326) if X or Y is missing but
-          p/i is complete.
-        - "wgs84": force X/Y for every row.
-        - "kkj": force p/i for every row (reprojected to EPSG:4326).
+          back to p/i if X or Y is missing but p/i is complete.
+        - "wgs84": force X/Y for every row (source CRS: SOURCE_WGS84_EPSG).
+        - "kkj": force p/i for every row (source CRS: SOURCE_KKJ_EPSG).
+        In every mode, the result is reprojected to the CURRENT working
+        CRS (aada_explorer.crs_config.get_working_epsg()) if the source
+        CRS differs from it.
     on_missing : {"raise", "drop"}
-        What to do with rows that fail the coordinate-completeness check
-        for the chosen coordinate_pair mode (see module docstring):
-        - "raise" (default): raise MissingCoordinateError.
-        - "drop": print/warn a summary of how many rows were dropped and
-          their index labels, then proceed with the remaining rows only.
-          The returned GeoDataFrame's index reflects only the kept rows
-          (original row labels preserved, just fewer of them).
+        What to do with rows that fail the coordinate-completeness check.
 
     Returns
     -------
     gpd.GeoDataFrame
-        Rows from df (all of them if on_missing="raise" succeeds; only
-        the coordinate-complete ones if on_missing="drop"), original row
-        order preserved, plus a 'geometry' column, CRS EPSG:4326.
+        Rows from df, original row order preserved, plus a 'geometry'
+        column, CRS = the current working CRS.
 
     Raises
     ------
     KeyError
-        If a required coordinate column is missing from df entirely
-        (see per-mode rules; this is NOT affected by on_missing -- a
-        missing column is always a hard error).
+        If a required coordinate column is missing from df entirely.
     MissingCoordinateError
         If on_missing="raise" and required columns exist but some row(s)
         have null values in them.
@@ -174,7 +179,6 @@ def build_point_geometry(
             return
         if on_missing == "raise":
             raise MissingCoordinateError(incomplete_index.tolist())
-        # on_missing == "drop"
         preview = incomplete_index.tolist()[:10]
         suffix = "..." if len(incomplete_index) > 10 else ""
         print(
@@ -191,7 +195,7 @@ def build_point_geometry(
         complete = _row_mask_complete(df, WGS84_COLS)
         _handle_incomplete(df.index[~complete])
         usable_df = df.loc[complete] if on_missing == "drop" else df
-        return _points_from_pair(usable_df, *WGS84_COLS, epsg=WORKING_EPSG)
+        return _points_from_pair(usable_df, *WGS84_COLS, source_epsg=SOURCE_WGS84_EPSG)
 
     if coordinate_pair == "kkj":
         if not _cols_present(df, KKJ_COLS):
@@ -200,8 +204,7 @@ def build_point_geometry(
         complete = _row_mask_complete(df, KKJ_COLS)
         _handle_incomplete(df.index[~complete])
         usable_df = df.loc[complete] if on_missing == "drop" else df
-        # KKJ_COLS = (i, p) = (easting, northing) -> Point(x=i, y=p)
-        return _points_from_pair(usable_df, *KKJ_COLS, epsg=KKJ_EPSG)
+        return _points_from_pair(usable_df, *KKJ_COLS, source_epsg=SOURCE_KKJ_EPSG)
 
     # coordinate_pair == "auto": per-row fallback
     wgs84_available = _cols_present(df, WGS84_COLS)
@@ -223,17 +226,15 @@ def build_point_geometry(
     has_kkj = has_kkj.loc[working_df.index]
 
     wgs84_rows = working_df.loc[has_wgs84]
-    # KKJ fallback only for rows that lack a complete WGS84 pair
     kkj_rows = working_df.loc[(~has_wgs84) & has_kkj]
 
     parts = []
     if len(wgs84_rows) > 0:
-        parts.append(_points_from_pair(wgs84_rows, *WGS84_COLS, epsg=WORKING_EPSG))
+        parts.append(_points_from_pair(wgs84_rows, *WGS84_COLS, source_epsg=SOURCE_WGS84_EPSG))
     if len(kkj_rows) > 0:
-        parts.append(_points_from_pair(kkj_rows, *KKJ_COLS, epsg=KKJ_EPSG))
+        parts.append(_points_from_pair(kkj_rows, *KKJ_COLS, source_epsg=SOURCE_KKJ_EPSG))
 
-    combined = gpd.GeoDataFrame(pd.concat(parts, axis=0), crs=f"EPSG:{WORKING_EPSG}")
-    # Restore original row order/index (only over the rows actually kept)
+    combined = gpd.GeoDataFrame(pd.concat(parts, axis=0), crs=f"EPSG:{get_working_epsg()}")
     combined = combined.loc[working_df.index]
     return combined
 
@@ -247,32 +248,9 @@ def save_runtime_geopackage(
     on_missing: str = "raise",
 ) -> Path:
     """
-    Convert the validated master table into the plugin's runtime GeoPackage.
-
-    master_data.csv remains the source of truth to regenerate from; this
-    GeoPackage is a derived, disposable artefact the plugin reads from at
-    runtime.
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Validated AADA table.
-    output_path : str or Path
-        Destination .gpkg file. Parent directories are created if needed.
-    layer_name : str
-        Layer name inside the GeoPackage.
-    coordinate_pair : {"auto", "wgs84", "kkj"}
-        Passed through to build_point_geometry.
-    on_missing : {"raise", "drop"}
-        Passed through to build_point_geometry. Defaults to "raise" --
-        pass "drop" explicitly if you want the runtime GeoPackage itself
-        to exclude coordinate-incomplete rows (rather than just dropping
-        them ad hoc for a single notebook exploration).
-
-    Returns
-    -------
-    Path
-        The path the GeoPackage was written to.
+    Convert the validated master table into the plugin's runtime
+    GeoPackage, in the CURRENT working CRS (see aada_explorer.crs_config).
+    master_data.csv remains the source of truth to regenerate from.
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -287,10 +265,16 @@ def load_runtime_geopackage(
     gpkg_path: Union[str, Path],
     layer_name: str = "aada_master",
 ) -> gpd.GeoDataFrame:
-    """Read the runtime GeoPackage back into a GeoDataFrame (EPSG:4326)."""
+    """
+    Read the runtime GeoPackage back into a GeoDataFrame, reprojected to
+    the CURRENT working CRS (get_working_epsg()) if it isn't already in
+    that CRS -- read live on every call, so this stays correct even if
+    the working CRS was changed after the GeoPackage was originally built.
+    """
     gdf = gpd.read_file(gpkg_path, layer=layer_name)
+    working_epsg = get_working_epsg()
     if gdf.crs is None:
-        gdf = gdf.set_crs(epsg=WORKING_EPSG)
-    elif gdf.crs.to_epsg() != WORKING_EPSG:
-        gdf = gdf.to_crs(epsg=WORKING_EPSG)
+        gdf = gdf.set_crs(epsg=working_epsg)
+    elif gdf.crs.to_epsg() != working_epsg:
+        gdf = gdf.to_crs(epsg=working_epsg)
     return gdf

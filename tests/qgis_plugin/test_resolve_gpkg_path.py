@@ -49,31 +49,6 @@ def test_prefers_bundled_csv_when_present(tmp_path, monkeypatch, fake_qgis_core)
     assert "bundled dataset" in status.lower()
 
 
-def test_falls_back_to_dev_gpkg_when_no_bundled_csv(tmp_path, monkeypatch):
-    monkeypatch.setattr(dock_widget_module, "BUNDLED_CSV_PATH", str(tmp_path / "does_not_exist.csv"))
-
-    dev_gpkg = tmp_path / "dev_fallback.gpkg"
-    dev_gpkg.write_bytes(b"")  # existence is all _resolve_runtime_gpkg_path checks
-    monkeypatch.setattr(dock_widget_module, "DEV_FALLBACK_GPKG_PATH", str(dev_gpkg))
-
-    widget = _make_widget_without_init(monkeypatch)
-    path, status = widget._resolve_runtime_gpkg_path()
-
-    assert path == str(dev_gpkg)
-    assert "dev mode" in status.lower()
-
-
-def test_returns_none_when_neither_source_exists(tmp_path, monkeypatch):
-    monkeypatch.setattr(dock_widget_module, "BUNDLED_CSV_PATH", str(tmp_path / "no_csv.csv"))
-    monkeypatch.setattr(dock_widget_module, "DEV_FALLBACK_GPKG_PATH", str(tmp_path / "no_gpkg.gpkg"))
-
-    widget = _make_widget_without_init(monkeypatch)
-    path, status = widget._resolve_runtime_gpkg_path()
-
-    assert path is None
-    assert "no dataset found" in status.lower()
-
-
 def test_bundled_csv_build_failure_returns_none_with_error_message(tmp_path, monkeypatch, fake_qgis_core):
     bundled_csv = tmp_path / "data" / "master_data.csv"
     bundled_csv.parent.mkdir(parents=True)

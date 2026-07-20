@@ -3,15 +3,13 @@ tests/test_export.py
 ======================
 Unit tests for aada_explorer.export.
 
-results_to_geodataframe() is tested directly, no mocking needed.
+results_to_geodataframe() and build_result_layer_name() are tested
+directly, no mocking needed.
 
 export_layer() needs PyQGIS, which isn't installed in a plain pytest
-environment. Per the Phase 3.1 checklist ("mock layer creation, since
-the QGIS API needs the running application"), these tests inject a fake
-`qgis` / `qgis.core` module into sys.modules before calling export_layer,
-using unittest.mock. This tests export_layer's OWN logic (field mapping,
-attribute selection, feature count, None-handling for nulls) without
-needing a real QGIS install.
+environment. These tests inject a fake `qgis` / `qgis.core` module into
+sys.modules before calling export_layer(), using unittest.mock, to test
+export_layer's OWN logic without needing a real QGIS install.
 
 Run with: pytest tests/test_export.py -v
 """
@@ -23,14 +21,16 @@ from unittest.mock import MagicMock
 import geopandas as gpd
 import pandas as pd
 import pytest
-from shapely.geometry import Point
+from shapely.geometry import Point, Polygon
 
 from aada_explorer.export import (
     results_to_geodataframe,
     export_layer,
     DEFAULT_ATTRIBUTE_COLUMNS,
+    build_result_layer_name,
 )
-from aada_explorer.geometry import MissingCoordinateError, WORKING_EPSG
+from aada_explorer.geometry import MissingCoordinateError
+from aada_explorer.crs_config import get_working_epsg
 
 
 def _sample_plain_df():
@@ -64,7 +64,7 @@ def test_results_to_geodataframe_builds_geometry_when_absent():
     result = results_to_geodataframe(_sample_plain_df())
     assert isinstance(result, gpd.GeoDataFrame)
     assert "geometry" in result.columns
-    assert result.crs.to_epsg() == WORKING_EPSG
+    assert result.crs.to_epsg() == get_working_epsg()
     assert len(result) == 3
 
 
@@ -72,7 +72,7 @@ def test_results_to_geodataframe_passes_through_existing_geometry():
     input_gdf = _sample_geo_df()
     result = results_to_geodataframe(input_gdf)
     assert len(result) == len(input_gdf)
-    assert result.crs.to_epsg() == WORKING_EPSG
+    assert result.crs.to_epsg() == get_working_epsg()
     # Should not have rebuilt geometry from X/Y (there is none in this df)
     assert list(result.geometry.x) == list(input_gdf.geometry.x)
 
@@ -80,7 +80,7 @@ def test_results_to_geodataframe_passes_through_existing_geometry():
 def test_results_to_geodataframe_reprojects_existing_geometry_to_working_crs():
     gdf = _sample_geo_df().to_crs(epsg=3857)  # some other CRS
     result = results_to_geodataframe(gdf)
-    assert result.crs.to_epsg() == WORKING_EPSG
+    assert result.crs.to_epsg() == get_working_epsg()
 
 
 def test_results_to_geodataframe_propagates_missing_coordinate_error():
@@ -96,6 +96,79 @@ def test_results_to_geodataframe_on_missing_drop_passthrough():
     result = results_to_geodataframe(df, on_missing="drop")
     assert len(result) == 2
     assert list(result["Site id"]) == [1, 3]
+
+
+# --- build_result_layer_name() ------------------------------------------------
+
+def test_layer_name_with_no_filters():
+    assert build_result_layer_name() == "AADA: All results"
+
+
+def test_layer_name_with_text_only():
+    assert build_result_layer_name(text="kirves") == "AADA: kirves"
+
+
+def test_layer_name_with_text_and_category():
+    name = build_result_layer_name(text="kirves", categories="Stone tools")
+    assert name == "AADA: kirves · Stone tools"
+
+
+def test_layer_name_collapses_whitespace_in_text():
+    name = build_result_layer_name(text="  kirves   ware  ")
+    assert name == "AADA: kirves ware"
+
+
+def test_layer_name_truncates_long_text():
+    long_text = "a" * 100
+    name = build_result_layer_name(text=long_text)
+    assert name.endswith("…")
+    assert len(name) < len(long_text) + len("AADA: ")
+
+
+def test_layer_name_lists_few_categories_by_name():
+    name = build_result_layer_name(categories=["Pottery", "Stone tools"])
+    assert name == "AADA: Pottery, Stone tools"
+
+
+def test_layer_name_collapses_many_categories_to_count():
+    many_categories = ["Pottery", "Stone tools", "Bronze objects", "Beads"]
+    name = build_result_layer_name(categories=many_categories)
+    assert name == "AADA: 4 categories"
+
+
+def test_layer_name_lists_few_periods_by_name():
+    name = build_result_layer_name(periods=["Viking period", "Crusade period"])
+    assert name == "AADA: Viking period, Crusade period"
+
+
+def test_layer_name_collapses_many_periods_to_count():
+    many_periods = ["m1", "m2", "m3", "n1", "n2"]
+    name = build_result_layer_name(periods=many_periods)
+    assert name == "AADA: 5 periods"
+
+
+def test_layer_name_includes_area_marker():
+    box = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
+    name = build_result_layer_name(area=box)
+    assert name == "AADA: area"
+
+
+def test_layer_name_combines_all_four_filter_types():
+    box = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
+    name = build_result_layer_name(
+        text="kirves", categories="Stone tools", periods=["Viking period"], area=box
+    )
+    assert name == "AADA: kirves · Stone tools · Viking period · area"
+
+
+def test_layer_name_ignores_empty_string_text():
+    assert build_result_layer_name(text="") == "AADA: All results"
+    assert build_result_layer_name(text="   ") == "AADA: All results"
+
+
+def test_layer_name_custom_prefix():
+    name = build_result_layer_name(text="kirves", prefix="Search")
+    assert name == "Search: kirves"
 
 
 # --- export_layer() (mocked qgis.core) ------------------------------------
@@ -114,21 +187,17 @@ def fake_qgis_core(monkeypatch):
     fake_qgis_pyqt = types.ModuleType("qgis.PyQt")
     fake_qgis_pyqt_qtcore = MagicMock(name="qgis.PyQt.QtCore")
 
-    # QVariant type constants just need to be distinct sentinel values
     fake_qgis_pyqt_qtcore.QVariant.Bool = "Bool"
     fake_qgis_pyqt_qtcore.QVariant.LongLong = "LongLong"
     fake_qgis_pyqt_qtcore.QVariant.Double = "Double"
     fake_qgis_pyqt_qtcore.QVariant.DateTime = "DateTime"
     fake_qgis_pyqt_qtcore.QVariant.String = "String"
 
-    # QgsVectorLayer(...) needs to return an object with .dataProvider(),
-    # .fields(), .updateFields(), .updateExtents()
     mock_provider = MagicMock(name="provider")
     mock_layer = MagicMock(name="layer")
     mock_layer.dataProvider.return_value = mock_provider
     fake_qgis_core.QgsVectorLayer.return_value = mock_layer
 
-    # QgsFeature(fields) needs to be constructible and record calls
     created_features = []
 
     def _make_feature(fields):
@@ -169,8 +238,6 @@ def test_export_layer_default_columns_are_used_when_not_specified(fake_qgis_core
 
     provider = fake_qgis_core._mock_provider
     provider.addAttributes.assert_called_once()
-    # The fields passed should correspond to DEFAULT_ATTRIBUTE_COLUMNS
-    # intersected with gdf's actual columns
     expected_cols = [c for c in DEFAULT_ATTRIBUTE_COLUMNS if c in gdf.columns]
     assert len(expected_cols) > 0  # sanity: sample df actually has some of these
 
@@ -178,7 +245,6 @@ def test_export_layer_default_columns_are_used_when_not_specified(fake_qgis_core
 def test_export_layer_explicit_columns_override_default(fake_qgis_core):
     gdf = _sample_geo_df()
     export_layer(gdf, "Test layer", columns=["Type"])
-    # One feature per row, all should have been given attributes
     assert len(fake_qgis_core._created_features) == len(gdf)
 
 
@@ -194,12 +260,10 @@ def test_export_layer_feature_count_matches_row_count(fake_qgis_core):
 
 
 def test_export_layer_null_values_become_none(fake_qgis_core):
-    # _sample_geo_df row 2 (Site id=2) has Ajoitusperuste=None
     gdf = _sample_geo_df()
     export_layer(gdf, "Test layer", columns=["Ajoitusperuste"])
 
     feature_mocks = fake_qgis_core._created_features
-    # Row 1 (index 1) should have had setAttributes called with [None]
     second_feature_calls = feature_mocks[1].setAttributes.call_args[0][0]
     assert second_feature_calls == [None]
 
@@ -218,10 +282,38 @@ def test_export_layer_requires_crs():
         export_layer(gdf, "Test layer")
 
 
-def test_export_layer_raises_runtime_error_without_qgis_installed():
-    # No fake_qgis_core fixture here -- qgis.core genuinely isn't
-    # importable in a plain pytest environment, so this exercises the
-    # real ImportError -> RuntimeError path.
+def test_export_layer_raises_runtime_error_without_qgis_installed(monkeypatch):
+    """
+    export_layer() should raise RuntimeError (not crash uninformatively)
+    when qgis.core genuinely can't be imported.
+
+    qgis.core may already be present in sys.modules as a fake/mock
+    module by the time this test runs, if tests/qgis_plugin/conftest.py
+    has already been imported in this same pytest session (it installs
+    fake qgis.* modules at IMPORT time, which is global, process-wide
+    sys.modules state). Relying on qgis genuinely being absent from the
+    ambient environment made this test's outcome depend on test
+    execution order. Instead, explicitly remove any qgis.* entries from
+    sys.modules AND block fresh imports of qgis.* for the duration of
+    this test, so it's correct regardless of what ran before it.
+    """
+    qgis_related_modules = [
+        name for name in list(sys.modules)
+        if name == "qgis" or name.startswith("qgis.")
+    ]
+    for name in qgis_related_modules:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    import builtins
+    real_import = builtins.__import__
+
+    def _blocking_import(name, *args, **kwargs):
+        if name == "qgis" or name.startswith("qgis."):
+            raise ImportError(f"'{name}' is blocked for this test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _blocking_import)
+
     gdf = _sample_geo_df()
     with pytest.raises(RuntimeError):
         export_layer(gdf, "Test layer")
