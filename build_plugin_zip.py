@@ -63,7 +63,7 @@ MASTER_CSV_SOURCE_PATH = os.path.join(REPO_ROOT, "data", "master_data.csv")
 PLUGIN_TECHNICAL_NAME = "aada_explorer_plugin"
 
 BUILD_DIR = os.path.join(REPO_ROOT, "build")
-DIST_DIR = os.path.join(REPO_ROOT, "dist")
+DIST_DIR = os.path.join(REPO_ROOT, "dist2")
 
 # ---------------------------------------------------------------------------
 # Build steps

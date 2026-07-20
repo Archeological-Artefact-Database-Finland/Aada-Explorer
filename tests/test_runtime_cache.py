@@ -4,8 +4,7 @@ tests/test_runtime_cache.py
 Unit tests for aada_explorer.runtime_cache.get_or_build_runtime_geopackage.
 
 Run with: pytest tests/test_runtime_cache.py -v
-No PyQGIS/PyQt needed -- this module has zero PyQGIS import, consistent
-with the rest of aada_explorer/.
+No PyQGIS/PyQt needed -- this module has zero PyQGIS import.
 """
 
 import json
@@ -20,6 +19,7 @@ from aada_explorer.runtime_cache import (
     CACHE_MANIFEST_FILENAME,
 )
 from aada_explorer.geometry import load_runtime_geopackage
+from aada_explorer.crs_config import get_working_epsg, set_working_epsg
 
 
 def _write_sample_csv(path):
@@ -60,11 +60,7 @@ def test_second_call_reuses_cache_without_rebuilding(tmp_path, monkeypatch):
     _write_sample_csv(csv_path)
 
     first_path = get_or_build_runtime_geopackage(csv_path, cache_dir)
-    first_mtime = os.path.getmtime(first_path)
 
-    # If a second call rebuilds, the file's mtime would change. Sleep is
-    # avoided by instead monkeypatching save_runtime_geopackage to raise
-    # if called again -- a stronger guarantee than an mtime check.
     import aada_explorer.runtime_cache as runtime_cache_module
 
     def _fail_if_called(*args, **kwargs):
@@ -89,6 +85,7 @@ def test_manifest_records_correct_hash_and_layer_name(tmp_path):
     assert manifest["layer_name"] == "custom_layer"
     assert isinstance(manifest["source_csv_hash"], str)
     assert len(manifest["source_csv_hash"]) == 32  # md5 hex digest length
+    assert manifest["working_epsg"] == get_working_epsg()  # 4326, per the autouse reset fixture
 
 
 # --- cache invalidation ------------------------------------------------------
@@ -102,7 +99,6 @@ def test_changed_csv_content_triggers_rebuild(tmp_path):
     first_gdf = load_runtime_geopackage(first_path, layer_name="aada_master")
     assert len(first_gdf) == 3
 
-    # Modify the CSV content -- add a 4th row
     df = pd.read_csv(csv_path)
     extra_row = pd.DataFrame({
         "Phase": ["IA"], "Site id": [4], "Main number": [40],
@@ -122,9 +118,6 @@ def test_different_layer_name_triggers_rebuild(tmp_path):
     _write_sample_csv(csv_path)
 
     get_or_build_runtime_geopackage(csv_path, cache_dir, layer_name="layer_a")
-    # A manifest recorded for "layer_a" should not satisfy a request for
-    # "layer_b" -- must rebuild (and thus succeed, not silently reuse a
-    # mismatched layer name).
     gpkg_path = get_or_build_runtime_geopackage(csv_path, cache_dir, layer_name="layer_b")
 
     gdf = load_runtime_geopackage(gpkg_path, layer_name="layer_b")
@@ -159,15 +152,30 @@ def test_corrupted_manifest_triggers_rebuild_instead_of_crashing(tmp_path):
 
     get_or_build_runtime_geopackage(csv_path, cache_dir)
 
-    # Corrupt the manifest file
     manifest_path = cache_dir / CACHE_MANIFEST_FILENAME
     with open(manifest_path, "w") as f:
         f.write("{not valid json")
 
-    # Should rebuild cleanly rather than raising a JSONDecodeError
     gpkg_path = get_or_build_runtime_geopackage(csv_path, cache_dir)
     gdf = load_runtime_geopackage(gpkg_path, layer_name="aada_master")
     assert len(gdf) == 3
+
+
+def test_changing_working_crs_triggers_rebuild_even_with_unchanged_csv(tmp_path):
+    csv_path = tmp_path / "master_data.csv"
+    cache_dir = tmp_path / "cache"
+    _write_sample_csv(csv_path)
+
+    first_path = get_or_build_runtime_geopackage(csv_path, cache_dir)
+    first_gdf = load_runtime_geopackage(first_path, layer_name="aada_master")
+    assert first_gdf.crs.to_epsg() == 4326
+
+    # CSV is UNCHANGED -- only the working CRS moved. A hash keyed only
+    # on CSV content would (incorrectly) still consider this cache valid.
+    set_working_epsg(3067)
+    second_path = get_or_build_runtime_geopackage(csv_path, cache_dir)
+    second_gdf = load_runtime_geopackage(second_path, layer_name="aada_master")
+    assert second_gdf.crs.to_epsg() == 3067
 
 
 # --- error handling -----------------------------------------------------------
@@ -189,8 +197,7 @@ def test_cache_dir_created_if_absent(tmp_path):
 
 def test_on_missing_drop_passthrough(tmp_path):
     """A row with no usable coordinates should be dropped (default
-    on_missing='drop'), not crash the cache build, per the module's
-    documented default."""
+    on_missing='drop'), not crash the cache build."""
     csv_path = tmp_path / "master_data.csv"
     cache_dir = tmp_path / "cache"
 

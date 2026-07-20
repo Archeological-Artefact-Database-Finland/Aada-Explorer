@@ -349,7 +349,7 @@ class AadaExplorerDockWidget(QDockWidget):
         canvas extent, which auto-transforms instead).
         """
         from qgis.utils import iface
-        from aada_explorer.geometry import WORKING_EPSG
+        from aada_explorer.crs_config import get_working_epsg
 
         active_layer = iface.activeLayer()
         if active_layer is None:
@@ -379,7 +379,8 @@ class AadaExplorerDockWidget(QDockWidget):
             )
             return
 
-        expected_authid = f"EPSG:{WORKING_EPSG}"
+        working_epsg = get_working_epsg()
+        expected_authid = f"EPSG:{working_epsg}"
         layer_crs_authid = active_layer.crs().authid()
         if layer_crs_authid != expected_authid:
             self.area_status_label.setText(
@@ -420,13 +421,13 @@ class AadaExplorerDockWidget(QDockWidget):
         from qgis.utils import iface
         from qgis.core import QgsCoordinateTransform, QgsCoordinateReferenceSystem
         from shapely.geometry import box as shapely_box
-        from aada_explorer.geometry import WORKING_EPSG
+        from aada_explorer.crs_config import get_working_epsg
 
         try:
             canvas = iface.mapCanvas()
             extent = canvas.extent()
             canvas_crs = canvas.mapSettings().destinationCrs()
-            target_crs = QgsCoordinateReferenceSystem(f"EPSG:{WORKING_EPSG}")
+            target_crs = QgsCoordinateReferenceSystem(f"EPSG:{get_working_epsg()}")
 
             if canvas_crs.authid() != target_crs.authid():
                 transform = QgsCoordinateTransform(canvas_crs, target_crs, QgsProject.instance())

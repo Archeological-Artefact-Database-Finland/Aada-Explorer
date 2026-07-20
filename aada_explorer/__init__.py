@@ -62,12 +62,23 @@ from .schema import (
     load_master_data,
     diff_columns_against_csv,
 )
+# ---------------------------------------------------------------------------
+# crs_config.py -- the working CRS as a genuinely live, changeable global
+# ---------------------------------------------------------------------------
+from .crs_config import (
+    DEFAULT_WORKING_EPSG,
+    get_working_epsg,
+    set_working_epsg,
+    reset_working_epsg,
+    temporary_working_epsg,
+)
 
 # ---------------------------------------------------------------------------
 # geometry.py -- point geometry construction, runtime GeoPackage I/O
 # ---------------------------------------------------------------------------
 from .geometry import (
-    WORKING_EPSG,
+    SOURCE_WGS84_EPSG,
+    SOURCE_KKJ_EPSG,
     MissingCoordinateError,
     build_point_geometry,
     save_runtime_geopackage,
@@ -147,7 +158,11 @@ __all__ = [
     "SchemaValidationError", "validate_schema", "load_master_data",
     "diff_columns_against_csv",
     # geometry
-    "WORKING_EPSG", "MissingCoordinateError",
+    # crs_config
+    "DEFAULT_WORKING_EPSG", "get_working_epsg", "set_working_epsg",
+    "reset_working_epsg", "temporary_working_epsg",
+    # geometry
+    "SOURCE_WGS84_EPSG", "SOURCE_KKJ_EPSG", "MissingCoordinateError",
     "build_point_geometry", "save_runtime_geopackage", "load_runtime_geopackage",
     # query
     "DEFAULT_SEARCH_FIELDS", "FINNISH_TYPE_FIELDS",

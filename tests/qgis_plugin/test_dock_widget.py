@@ -4,42 +4,26 @@ tests/qgis_plugin/test_dock_widget.py
 Unit tests for qgis_plugin.dock_widget.AadaExplorerDockWidget.
 
 Focuses on the widget's LOGIC (data source resolution, export column
-selection, stale/fresh map-layer tracking, query wiring) rather than
-pixel-level UI layout, since that's where regressions during future
-refactors are most likely and most costly.
+selection, area filtering, era buttons, clear-all, fetch-to-map-layer)
+rather than pixel-level UI layout.
 
-qgis.core is mocked (see conftest.py) -- QgsProject, QgsApplication,
-QgsVectorLayer etc. have no meaning outside a running QGIS process.
-aada_explorer's own functions (query, results_to_geodataframe, etc.) are
-REAL -- only the QGIS-application boundary is mocked.
+qgis.core is mocked (see tests/qgis_plugin/conftest.py) -- QgsProject,
+QgsApplication, QgsVectorLayer, etc. have no meaning outside a running
+QGIS process. aada_explorer's own functions are REAL -- only the QGIS-
+application boundary is mocked.
 
 Run with: pytest tests/qgis_plugin/test_dock_widget.py -v
 """
 
-import os
 from unittest.mock import MagicMock
 
 import pandas as pd
 import geopandas as gpd
 import pytest
-from shapely.geometry import Point
+from shapely.geometry import Point, Polygon, MultiPolygon
 
 from qgis_plugin.dock_widget import AadaExplorerDockWidget, ALL_CATEGORIES_LABEL
 
-import warnings
-
-# _sample_gdf() intentionally only defines 3 of the ~26 PERIOD_ORDER
-# columns -- these tests are about dock_widget.py's own logic, not about
-# exercising every period column, so the "column valid but not present
-# in this dataset" warning from get_period_density() is expected noise
-# here, not a signal. Suppressed at the test-module level to keep output
-# readable; test_temporal.py (Phase 2.4) already covers that warning's
-# behavior directly.
-warnings.filterwarnings(
-    "ignore",
-    message=".*period column .* is valid but not present in this dataset.*",
-    category=UserWarning,
-)
 
 def _sample_gdf():
     df = pd.DataFrame({
@@ -69,8 +53,7 @@ def dock(qtbot, monkeypatch):
     """
     A dock widget instance with _load_provider() short-circuited to
     inject a fake, in-memory provider -- these tests are about the
-    widget's OWN logic, not about GeoPackage/CSV loading (that's
-    covered by test_runtime_cache.py and test_data_provider.py already).
+    widget's OWN logic, not about GeoPackage/CSV loading.
     """
     def _fake_load_provider(self):
         self.provider = _FakeProvider(_sample_gdf())
@@ -82,6 +65,33 @@ def dock(qtbot, monkeypatch):
     widget = AadaExplorerDockWidget()
     qtbot.addWidget(widget)
     return widget
+
+
+def _make_fake_active_layer(qtbot, monkeypatch, *, geometry_type, crs_authid, selected_wkts, name="TestPolygonLayer"):
+    """
+    Build a MagicMock standing in for a QGIS polygon layer with a
+    controllable geometry type, CRS, and selected feature WKT geometries,
+    and wire it up as qgis.utils.iface.activeLayer()'s return value.
+    """
+    fake_feature_list = []
+    for wkt_str in selected_wkts:
+        feature = MagicMock()
+        feature.geometry.return_value.asWkt.return_value = wkt_str
+        fake_feature_list.append(feature)
+
+    fake_layer = MagicMock(name=name)
+    fake_layer.name.return_value = name
+    fake_layer.geometryType.return_value = geometry_type
+    fake_layer.crs.return_value.authid.return_value = crs_authid
+    fake_layer.selectedFeatures.return_value = fake_feature_list
+
+    fake_iface = MagicMock()
+    fake_iface.activeLayer.return_value = fake_layer
+
+    import sys
+    monkeypatch.setattr(sys.modules["qgis.utils"], "iface", fake_iface)
+
+    return fake_layer
 
 
 # --- search + category preview wiring ---------------------------------------
@@ -96,9 +106,6 @@ def test_run_query_no_filters_shows_all_rows(dock):
 
 def test_run_query_category_filter_narrows_results(dock):
     dock.category_selector.setCurrentText("Pottery")
-    # currentTextChanged already triggers run_query via the signal, but
-    # call explicitly too for a self-contained assertion regardless of
-    # signal timing.
     dock.run_query()
     assert len(dock.current_result) == 2
     assert set(dock.current_result["Site id"]) == {1, 2}
@@ -122,7 +129,7 @@ def test_run_query_combines_text_category_and_period(dock):
     assert dock.current_result.iloc[0]["Site id"] == 1
 
 
-# --- fetch button enable/disable + staleness tracking ------------------------
+# --- fetch button enable/disable --------------------------------------------
 
 def test_fetch_button_enabled_when_results_nonempty(dock):
     dock.category_selector.setCurrentText(ALL_CATEGORIES_LABEL)
@@ -134,6 +141,88 @@ def test_fetch_button_disabled_when_results_empty(dock):
     dock.search_box.setText("nonexistent_query_xyz")
     dock.run_query()
     assert dock.fetch_button.isEnabled() is False
+
+
+# --- fetch_to_map_layer(): new layer every time, named from filters --------
+
+def test_fetch_creates_new_layer_each_call_no_removal(dock, fake_qgis_core, monkeypatch):
+    dock.category_selector.setCurrentText("Pottery")
+    dock.run_query()
+
+    created_layers = []
+
+    def _fake_export_layer(gdf, name, columns=None):
+        mock_layer = MagicMock(name=f"layer-{name}")
+        mock_layer.id.return_value = f"id-{len(created_layers)}"
+        created_layers.append((name, mock_layer))
+        return mock_layer
+
+    monkeypatch.setattr("aada_explorer.export.export_layer", _fake_export_layer)
+
+    dock.fetch_to_map_layer()
+    dock.fetch_to_map_layer()
+
+    assert len(created_layers) == 2
+    add_calls = fake_qgis_core.QgsProject.instance.return_value.addMapLayer.call_args_list
+    assert len(add_calls) == 2
+    # Neither call should have triggered a removeMapLayer -- fetch never
+    # removes previously fetched layers; the user manages their own cleanup.
+    fake_qgis_core.QgsProject.instance.return_value.removeMapLayer.assert_not_called()
+
+
+def test_fetch_layer_name_reflects_active_filters(dock, fake_qgis_core, monkeypatch):
+    dock.search_box.setText("axe")
+    dock.category_selector.setCurrentText("Stone tools")
+    dock.run_query()
+
+    captured_names = []
+
+    def _fake_export_layer(gdf, name, columns=None):
+        captured_names.append(name)
+        return MagicMock()
+
+    monkeypatch.setattr("aada_explorer.export.export_layer", _fake_export_layer)
+
+    dock.fetch_to_map_layer()
+
+    assert captured_names[0] == "AADA: axe · Stone tools"
+
+
+def test_fetch_status_label_confirms_fetch_not_staleness(dock, fake_qgis_core, monkeypatch):
+    dock.category_selector.setCurrentText("Pottery")
+    dock.run_query()
+    monkeypatch.setattr("aada_explorer.export.export_layer", lambda gdf, name, columns=None: MagicMock())
+
+    dock.fetch_to_map_layer()
+
+    assert "Fetched" in dock.fetch_status_label.text()
+    assert "stale" not in dock.fetch_status_label.text().lower()
+
+
+def test_changing_filters_after_fetch_does_not_alter_status_label(dock, fake_qgis_core, monkeypatch):
+    # Staleness tracking was removed entirely -- confirm changing a
+    # filter after a fetch does NOT mutate the fetch_status_label.
+    dock.category_selector.setCurrentText("Pottery")
+    dock.run_query()
+    monkeypatch.setattr("aada_explorer.export.export_layer", lambda gdf, name, columns=None: MagicMock())
+    dock.fetch_to_map_layer()
+
+    label_after_fetch = dock.fetch_status_label.text()
+    dock.search_box.setText("axe")
+    dock.run_query()
+
+    assert dock.fetch_status_label.text() == label_after_fetch
+
+
+def test_fetch_with_zero_results_shows_nothing_to_fetch_message(dock, fake_qgis_core):
+    dock.search_box.setText("nonexistent_query_xyz")
+    dock.run_query()
+    assert len(dock.current_result) == 0
+
+    dock.fetch_to_map_layer()
+
+    assert "nothing to fetch" in dock.fetch_status_label.text().lower()
+    fake_qgis_core.QgsProject.instance.return_value.addMapLayer.assert_not_called()
 
 
 # --- export column selection --------------------------------------------------
@@ -154,7 +243,7 @@ def test_export_columns_falls_back_to_default_if_display_fields_not_in_result(do
     assert columns == expected
 
 
-# --- category selector -> Phase 1.3 field mapping (regression check) --------
+# --- category selector -> Phase 1.3 field mapping --------------------------
 
 def test_category_change_updates_fields_list_and_display_fields(dock):
     dock.category_selector.setCurrentText("Stone tools")
@@ -184,35 +273,6 @@ def test_no_provider_disables_fetch_and_shows_no_data_message(qtbot, monkeypatch
     assert widget.provider is None
     assert widget.fetch_button.isEnabled() is False
     assert "no data loaded" in widget.results_count_label.text().lower()
-
-from shapely.geometry import Polygon, MultiPolygon
-
-
-def _make_fake_active_layer(qtbot, monkeypatch, *, geometry_type, crs_authid, selected_wkts, name="TestPolygonLayer"):
-    """
-    Build a MagicMock standing in for a QGIS polygon layer with a
-    controllable geometry type, CRS, and selected feature WKT geometries,
-    and wire it up as qgis.utils.iface.activeLayer()'s return value.
-    """
-    fake_feature_list = []
-    for wkt_str in selected_wkts:
-        feature = MagicMock()
-        feature.geometry.return_value.asWkt.return_value = wkt_str
-        fake_feature_list.append(feature)
-
-    fake_layer = MagicMock(name=name)
-    fake_layer.name.return_value = name
-    fake_layer.geometryType.return_value = geometry_type
-    fake_layer.crs.return_value.authid.return_value = crs_authid
-    fake_layer.selectedFeatures.return_value = fake_feature_list
-
-    fake_iface = MagicMock()
-    fake_iface.activeLayer.return_value = fake_layer
-
-    import sys
-    monkeypatch.setattr(sys.modules["qgis.utils"], "iface", fake_iface)
-
-    return fake_layer
 
 
 # --- area filter: happy path --------------------------------------------------
@@ -307,17 +367,37 @@ def test_use_selected_area_no_selection(dock, fake_qgis_core, qtbot, monkeypatch
 
 
 def test_use_selected_area_wrong_crs_refuses_without_reprojecting(dock, fake_qgis_core, qtbot, monkeypatch):
+    from aada_explorer.crs_config import get_working_epsg
+
     fake_qgis_core.QgsWkbTypes.PolygonGeometry = "PolygonGeometry"
     _make_fake_active_layer(
         qtbot, monkeypatch,
         geometry_type="PolygonGeometry",
-        crs_authid="EPSG:3067",  # a real Finnish CRS, but not EPSG:4326
+        crs_authid="EPSG:3067",  # a real Finnish CRS, but not the working CRS
         selected_wkts=["POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))"],
     )
     dock._on_use_selected_area()
     assert dock.selected_area is None
     assert "epsg:3067" in dock.area_status_label.text().lower()
-    assert "epsg:4326" in dock.area_status_label.text().lower()
+    assert f"epsg:{get_working_epsg()}" in dock.area_status_label.text().lower()
+
+
+def test_use_selected_area_message_reflects_changed_working_crs(dock, fake_qgis_core, qtbot, monkeypatch):
+    """Confirms dock_widget.py reads get_working_epsg() LIVE, not a
+    value frozen at import time -- the whole point of making the working
+    CRS a real global."""
+    from aada_explorer.crs_config import temporary_working_epsg
+
+    fake_qgis_core.QgsWkbTypes.PolygonGeometry = "PolygonGeometry"
+    with temporary_working_epsg(3067):
+        _make_fake_active_layer(
+            qtbot, monkeypatch,
+            geometry_type="PolygonGeometry",
+            crs_authid="EPSG:4326",  # now the WRONG crs, since working crs moved to 3067
+            selected_wkts=["POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))"],
+        )
+        dock._on_use_selected_area()
+        assert "epsg:3067" in dock.area_status_label.text().lower()
 
 
 # --- clear area filter ----------------------------------------------------------
@@ -336,77 +416,6 @@ def test_clear_area_selection_when_already_clear_is_a_no_op(dock):
     assert dock.selected_area is None
     dock._clear_area_selection()  # should not raise, should not change message unexpectedly
     assert dock.area_status_label.text() == "No area filter applied."
-
-# --- fetch creates a new layer every time, never overwrites --------------
-
-def test_fetch_creates_new_layer_each_call_no_removal(dock, fake_qgis_core, monkeypatch):
-    dock.category_selector.setCurrentText("Pottery")
-    dock.run_query()
-
-    created_layers = []
-
-    def _fake_export_layer(gdf, name, columns=None):
-        mock_layer = MagicMock(name=f"layer-{name}")
-        mock_layer.id.return_value = f"id-{len(created_layers)}"
-        created_layers.append((name, mock_layer))
-        return mock_layer
-
-    monkeypatch.setattr("aada_explorer.export.export_layer", _fake_export_layer)
-
-    dock.fetch_to_map_layer()
-    dock.fetch_to_map_layer()
-
-    assert len(created_layers) == 2
-    add_calls = fake_qgis_core.QgsProject.instance.return_value.addMapLayer.call_args_list
-    assert len(add_calls) == 2
-    # Neither call should have triggered a removeMapLayer -- fetch never
-    # removes previously fetched layers.
-    fake_qgis_core.QgsProject.instance.return_value.removeMapLayer.assert_not_called()
-
-
-def test_fetch_layer_name_reflects_active_filters(dock, fake_qgis_core, monkeypatch):
-    dock.search_box.setText("axe")
-    dock.category_selector.setCurrentText("Stone tools")
-    dock.run_query()
-
-    captured_names = []
-
-    def _fake_export_layer(gdf, name, columns=None):
-        captured_names.append(name)
-        return MagicMock()
-
-    monkeypatch.setattr("aada_explorer.export.export_layer", _fake_export_layer)
-
-    dock.fetch_to_map_layer()
-
-    assert captured_names[0] == "AADA: axe · Stone tools"
-
-
-def test_fetch_status_label_confirms_fetch_not_staleness(dock, fake_qgis_core, monkeypatch):
-    dock.category_selector.setCurrentText("Pottery")
-    dock.run_query()
-    monkeypatch.setattr("aada_explorer.export.export_layer", lambda gdf, name, columns=None: MagicMock())
-
-    dock.fetch_to_map_layer()
-
-    assert "Fetched" in dock.fetch_status_label.text()
-    assert "stale" not in dock.fetch_status_label.text().lower()
-
-
-def test_changing_filters_after_fetch_does_not_alter_status_label(dock, fake_qgis_core, monkeypatch):
-    # Staleness tracking was removed entirely -- confirm changing a
-    # filter after a fetch does NOT mutate the fetch_status_label (no
-    # more "out of date" warning mechanism).
-    dock.category_selector.setCurrentText("Pottery")
-    dock.run_query()
-    monkeypatch.setattr("aada_explorer.export.export_layer", lambda gdf, name, columns=None: MagicMock())
-    dock.fetch_to_map_layer()
-
-    label_after_fetch = dock.fetch_status_label.text()
-    dock.search_box.setText("axe")
-    dock.run_query()
-
-    assert dock.fetch_status_label.text() == label_after_fetch
 
 
 # --- clear all filters -----------------------------------------------------
@@ -511,19 +520,10 @@ def test_era_button_stone_age_selects_correct_periods(dock):
 def test_era_button_iron_age_selects_correct_periods_and_triggers_query(dock):
     from aada_explorer.temporal import get_periods_for_era
     dock._on_era_button_clicked("Iron Age")
-    assert dock.selected_periods == [p for p in dock.timeline.period_order if p in get_periods_for_era("Iron Age")]
+    expected = [p for p in dock.timeline.period_order if p in get_periods_for_era("Iron Age")]
+    assert dock.selected_periods == expected
 
 
 def test_era_buttons_exist_for_all_three_eras(dock):
     from aada_explorer.temporal import ERA_ORDER
     assert set(dock.era_buttons.keys()) == set(ERA_ORDER)
-
-def test_fetch_with_zero_results_shows_nothing_to_fetch_message(dock, fake_qgis_core):
-    dock.search_box.setText("nonexistent_query_xyz")
-    dock.run_query()
-    assert len(dock.current_result) == 0
-
-    dock.fetch_to_map_layer()
-
-    assert "nothing to fetch" in dock.fetch_status_label.text().lower()
-    fake_qgis_core.QgsProject.instance.return_value.addMapLayer.assert_not_called()
