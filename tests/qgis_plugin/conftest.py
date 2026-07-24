@@ -81,21 +81,29 @@ _install_fake_qgis_modules()
 @pytest.fixture
 def fake_qgis_core():
     """
-    Returns the shared MagicMock standing in for qgis.core, reset to a
-    clean state at the start of each test (so mock call assertions from
-    one test don't leak into the next).
+    Returns the shared MagicMock standing in for qgis.core, fully reset
+    at the start of each test -- including return_value and side_effect,
+    not just call history. Plain reset_mock() (no arguments) does NOT
+    clear return_value/side_effect, so a test that does
+    `fake_qgis_core.Something.return_value = X` would otherwise leak
+    that value into every later test in the same session that shares
+    this singleton mock. return_value=True, side_effect=True closes
+    that gap.
     """
     mock = sys.modules["qgis.core"]
-    mock.reset_mock()
+    mock.reset_mock(return_value=True, side_effect=True)
     return mock
+
 
 @pytest.fixture
 def fake_qgis_utils():
     """
-    Returns the shared MagicMock standing in for qgis.utils (which
-    exposes the global `iface`), reset to a clean state at the start of
-    each test.
+    Returns the shared MagicMock standing in for qgis.utils (exposing
+    the global `iface`), fully reset at the start of each test -- see
+    fake_qgis_core's docstring for why return_value=True, side_effect=True
+    matters here specifically (this is what was leaking
+    iface.activeLayer.return_value = None between tests).
     """
     mock = sys.modules["qgis.utils"]
-    mock.reset_mock()
+    mock.reset_mock(return_value=True, side_effect=True)
     return mock
