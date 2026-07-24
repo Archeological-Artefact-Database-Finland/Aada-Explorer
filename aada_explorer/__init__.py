@@ -148,6 +148,20 @@ from .spatial import (
     filter_by_area,
 )
 
+# ---------------------------------------------------------------------------
+# photos.py -- AADA photo_id -> GeoNode-hosted photo URL resolution
+# ---------------------------------------------------------------------------
+from .photos import (
+    DEFAULT_GEONODE_BASE_URL,
+    get_geonode_base_url,
+    set_geonode_base_url,
+    reset_geonode_base_url,
+    build_download_url,
+    load_photo_manifest,
+    get_photos_for_artefact,
+    PhotoReference,
+)
+
 __all__ = [
     "__version__",
     # schema
@@ -183,4 +197,8 @@ __all__ = [
     "get_or_build_runtime_geopackage"
     # spatial
     "ALLOWED_PREDICATES", "DEFAULT_AREA_PREDICATE", "filter_by_area",
+    # photos
+    "DEFAULT_GEONODE_BASE_URL", "get_geonode_base_url", "set_geonode_base_url",
+    "reset_geonode_base_url", "build_download_url", "load_photo_manifest",
+    "get_photos_for_artefact", "PhotoReference"
 ]

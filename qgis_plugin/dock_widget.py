@@ -4,52 +4,42 @@ qgis_plugin.dock_widget
 
 The AADA Explorer dock widget.
 
-Phase 4.2: search box wired to aada_explorer.query.search_text(), and a
-category selector wired to aada_explorer.query.filter_by_category().
+Phase 4.2/4.3: search box, category selector, temporal timeline
+(with filter-reactive density and era shortcut buttons), area filter
+(selected polygon feature(s) or current map view).
 
-Phase 4.3: a custom temporal timeline widget (timeline_widget.py) wired
-to aada_explorer.temporal.filter_by_period(), with filter-reactive
-density (search+category+area, NOT period selection itself) and
-zero-count markers rendered invisible.
+Phase 4.4 + usability revisions: combined query() results can be
+converted to a real QGIS map layer via export_layer(), only on demand
+via the "Fetch results to map layer" button -- every click creates a
+GENUINELY NEW, uniquely-named QgsVectorLayer (named from active
+filters via aada_explorer.export.build_result_layer_name()), never
+replacing a previous fetch. "Clear all filters" resets every filter
+widget in one action.
 
-Phase 4.4: combined query() results can be converted to a real QGIS map
-layer via aada_explorer.export.results_to_geodataframe() and
-export_layer(), only on demand.
-
-Query by area: aada_explorer.spatial.filter_by_area, populated either by
-selecting polygon feature(s) on an active layer ("Use selected area",
-which REFUSES on CRS mismatch rather than guessing) or by the current
-map canvas extent ("Use current map view", which AUTO-TRANSFORMS to
-EPSG:4326 -- see _on_use_map_view()'s docstring for why these two
-sources are treated differently).
-
-USABILITY REVISION (this version)
--------------------------------------
-- Fetch button: every click creates a GENUINELY NEW QgsVectorLayer,
-  named via aada_explorer.export.build_result_layer_name() from the
-  active filters, and never removes any previously fetched layer. The
-  user manages their own layer cleanup in the Layers panel. This
-  replaces the old single-tracked-output-layer / staleness-tracking
-  behaviour entirely -- each fetched layer is a permanent, accurate
-  snapshot of the filters at the moment it was fetched.
-- "Clear all filters" button resets every filter widget's state in one
-  action (direct state manipulation, not via signal cascades, to avoid
-  redundant intermediate run_query() calls), then queries once.
-- "Use current map view" button reads iface.mapCanvas().extent(),
-  transforms it to EPSG:4326 if the canvas/project CRS differs, and
-  sets it as the area filter the same way a selected polygon would.
-- Three era buttons (Stone Age / Bronze Age / Iron Age) call
-  aada_explorer.temporal.get_periods_for_era() and
-  PeriodTimelineWidget.select_periods() to let less technically-fluent
-  users filter by broad era without knowing the fine-grained sub-period
-  names.
+PHOTO BROWSING (this version)
+---------------------------------
+Adds an "Include photos when fetching" checkbox and a "View photos for
+selected feature" button. When checked, fetch_to_map_layer() ensures the
+'photo_id' schema column is present on the exported layer's attribute
+table (in addition to whatever the category-based display fields
+specify) -- this is a local, free operation (the column already exists
+in self.current_result; nothing is downloaded). Clicking "View photos"
+reads the single selected feature on the CURRENT ACTIVE LAYER, looks up
+its photo_id against the bundled photo manifest
+(aada_explorer.photos.get_photos_for_artefact), and opens
+photo_carousel.PhotoCarouselDialog -- which is the only place actual
+image bytes are ever fetched, and only for the ONE photo currently
+shown in the carousel. See aada_explorer.photos and
+qgis_plugin.photo_carousel for the full architecture rationale.
 
 DATA SOURCE RESOLUTION
 -------------------------
 Prefers a bundled data/master_data.csv, building/caching the runtime
 GeoPackage via aada_explorer.runtime_cache, cached under QGIS's profile
 settings directory. Falls back to DEV_FALLBACK_GPKG_PATH for dev
-checkouts.
+checkouts. The photo manifest (data/photo_manifest.json) has NO such
+fallback -- photo browsing is simply unavailable (checkbox/button
+disabled, with an explanatory status message) if it isn't bundled.
 """
 
 import os
@@ -57,16 +47,20 @@ import os
 from qgis.PyQt.QtWidgets import (
     QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QComboBox, QListWidget, QPushButton, QScrollArea,
+    QCheckBox,
 )
 from qgis.PyQt.QtCore import Qt
 from qgis.core import QgsProject, QgsWkbTypes
 
 from .timeline_widget import PeriodTimelineWidget
+from .photo_carousel import PhotoCarouselDialog
 
 # --- Config: dataset resolution -------------------------------------------
 PLUGIN_DIR = os.path.dirname(__file__)
 BUNDLED_CSV_PATH = os.path.join(PLUGIN_DIR, "data", "master_data.csv")
+BUNDLED_PHOTO_MANIFEST_PATH = os.path.join(PLUGIN_DIR, "data", "photo_manifest.json")
 
+DEV_FALLBACK_GPKG_PATH = os.path.expanduser("~/Documents/gisaada/data/aada_runtime.gpkg")
 
 GPKG_LAYER_NAME = "aada_master"
 
@@ -87,8 +81,10 @@ class AadaExplorerDockWidget(QDockWidget):
         self.selected_area = None         # shapely Polygon/MultiPolygon, or None
         self.current_display_fields = []  # kept in sync with fields_list
         self.current_result = None        # last computed query result (for the fetch button)
+        self.photo_manifest = {}          # {base_photo_id: [PhotoReference, ...]}
 
         self._load_provider()
+        self._load_photo_manifest()
 
         content = QWidget()
         layout = QVBoxLayout()
@@ -134,7 +130,7 @@ class AadaExplorerDockWidget(QDockWidget):
         timeline_scroll.setFixedHeight(90)
         layout.addWidget(timeline_scroll)
 
-        # --- Era shortcut buttons (select whole Stone/Bronze/Iron Age) ---
+        # --- Era shortcut buttons ---
         era_row = QHBoxLayout()
         self.era_buttons = {}
         for era_name in ERA_ORDER:
@@ -177,6 +173,10 @@ class AadaExplorerDockWidget(QDockWidget):
         self.results_list = QListWidget()
         layout.addWidget(self.results_list)
 
+        # --- Photos ---
+        self.include_photos_checkbox = QCheckBox("Include photos when fetching")
+        layout.addWidget(self.include_photos_checkbox)
+
         # --- Fetch-to-map-layer button ---
         fetch_row = QHBoxLayout()
         self.fetch_button = QPushButton("Fetch results to map layer")
@@ -184,6 +184,21 @@ class AadaExplorerDockWidget(QDockWidget):
         fetch_row.addWidget(self.fetch_button)
         fetch_row.addWidget(self.fetch_status_label)
         layout.addLayout(fetch_row)
+
+        view_photos_row = QHBoxLayout()
+        self.view_photos_button = QPushButton("View photos for selected feature")
+        self.photos_status_label = QLabel(self._photo_status_text)
+        self.photos_status_label.setWordWrap(True)
+        view_photos_row.addWidget(self.view_photos_button)
+        layout.addLayout(view_photos_row)
+        layout.addWidget(self.photos_status_label)
+
+        photos_available = bool(self.photo_manifest)
+        self.include_photos_checkbox.setEnabled(photos_available)
+        self.view_photos_button.setEnabled(photos_available)
+        if not photos_available:
+            self.include_photos_checkbox.setToolTip(self._photo_status_text)
+            self.view_photos_button.setToolTip(self._photo_status_text)
 
         layout.addStretch()
         content.setLayout(layout)
@@ -200,6 +215,7 @@ class AadaExplorerDockWidget(QDockWidget):
         self.clear_area_button.clicked.connect(self._clear_area_selection)
         self.clear_all_button.clicked.connect(self.clear_all_filters)
         self.fetch_button.clicked.connect(self.fetch_to_map_layer)
+        self.view_photos_button.clicked.connect(self._on_view_photos_clicked)
 
         # Initialise fields list, timeline density, and run an unfiltered
         # query once, so the panel isn't blank on first open. Does NOT
@@ -249,12 +265,48 @@ class AadaExplorerDockWidget(QDockWidget):
             except Exception as exc:
                 return None, f"Failed to build runtime data from bundled CSV:\n{exc}"
 
+        if os.path.isfile(DEV_FALLBACK_GPKG_PATH):
+            return (
+                DEV_FALLBACK_GPKG_PATH,
+                f"[DEV MODE] No bundled data/master_data.csv found -- using "
+                f"fallback GeoPackage at:\n{DEV_FALLBACK_GPKG_PATH}",
+            )
+
         return None, (
             "No dataset found.\n\n"
             f"Expected bundled CSV at:\n{BUNDLED_CSV_PATH}\n"
+            f"or dev fallback GeoPackage at:\n{DEV_FALLBACK_GPKG_PATH}\n\n"
             "Run build_plugin_zip.py or build a dev GeoPackage via the "
             "notebook workflow."
         )
+
+    def _load_photo_manifest(self):
+        """
+        Load the bundled photo manifest, if present. No dev fallback --
+        photo browsing is an optional feature that simply stays
+        unavailable (checkbox/button disabled) if the manifest isn't
+        bundled, unlike the core dataset which the whole plugin depends on.
+        """
+        from aada_explorer.photos import load_photo_manifest
+
+        if not os.path.isfile(BUNDLED_PHOTO_MANIFEST_PATH):
+            self.photo_manifest = {}
+            self._photo_status_text = (
+                f"No photo manifest found at:\n{BUNDLED_PHOTO_MANIFEST_PATH}\n"
+                "Photo browsing is unavailable until one is bundled."
+            )
+            return
+
+        try:
+            self.photo_manifest = load_photo_manifest(BUNDLED_PHOTO_MANIFEST_PATH)
+            total_photos = sum(len(v) for v in self.photo_manifest.values())
+            self._photo_status_text = (
+                f"Loaded photo manifest: {len(self.photo_manifest)} artefact(s), "
+                f"{total_photos} photo(s)."
+            )
+        except Exception as exc:
+            self.photo_manifest = {}
+            self._photo_status_text = f"Failed to load photo manifest:\n{exc}"
 
     # ------------------------------------------------------------------
     # Category selector -> Phase 1.3 field mapping
@@ -286,14 +338,6 @@ class AadaExplorerDockWidget(QDockWidget):
     # ------------------------------------------------------------------
 
     def _current_filtered_data_excluding_periods(self):
-        """
-        Subset matching search text, category, AND area only --
-        deliberately excluding self.selected_periods, so timeline
-        density reflects "what would each period additionally narrow
-        this down to". Area is grouped with text/category here (a
-        narrowing filter set once), not with periods (a multi-select OR
-        filter clicked repeatedly).
-        """
         from aada_explorer.query import query as combined_query
 
         text = self.search_box.text().strip()
@@ -323,12 +367,6 @@ class AadaExplorerDockWidget(QDockWidget):
         self.run_query()
 
     def _on_era_button_clicked(self, era_name):
-        """
-        Replace the timeline's selection with the given era's full set
-        of period columns (aada_explorer.temporal.get_periods_for_era),
-        so users unfamiliar with fine-grained sub-period names can still
-        filter by broad era in one click.
-        """
         from aada_explorer.temporal import get_periods_for_era
         periods = get_periods_for_era(era_name)
         self.timeline.select_periods(periods)  # emits periodSelectionChanged -> run_query
@@ -338,16 +376,6 @@ class AadaExplorerDockWidget(QDockWidget):
     # ------------------------------------------------------------------
 
     def _on_use_selected_area(self):
-        """
-        Read the current selection on the active layer, convert to a
-        shapely (Multi)Polygon, store as the area filter. Refuses (clear
-        message, no crash) on: no active layer, non-polygon layer, no
-        selection, or CRS mismatch -- does NOT auto-reproject, since the
-        user explicitly chose this layer and a CRS mismatch is a real
-        signal worth surfacing rather than silently working around (see
-        _on_use_map_view() for the deliberately different treatment of
-        canvas extent, which auto-transforms instead).
-        """
         from qgis.utils import iface
         from aada_explorer.crs_config import get_working_epsg
 
@@ -408,16 +436,6 @@ class AadaExplorerDockWidget(QDockWidget):
         self._on_search_or_category_changed()
 
     def _on_use_map_view(self):
-        """
-        Use the current map canvas extent as the area filter. UNLIKE
-        _on_use_selected_area(), this AUTO-TRANSFORMS the extent to
-        EPSG:4326 if the canvas/project CRS differs, rather than
-        refusing -- the canvas CRS is implicit project state the user
-        didn't consciously pick FOR THIS PURPOSE, so silently handling
-        it matches "give me what I'm currently looking at", whereas
-        silently reprojecting a user's deliberately-selected data layer
-        (the other case) would hide a real, worth-surfacing mismatch.
-        """
         from qgis.utils import iface
         from qgis.core import QgsCoordinateTransform, QgsCoordinateReferenceSystem
         from shapely.geometry import box as shapely_box
@@ -461,15 +479,6 @@ class AadaExplorerDockWidget(QDockWidget):
     # ------------------------------------------------------------------
 
     def clear_all_filters(self):
-        """
-        Reset every filter widget (search, category, timeline, area) to
-        its default state in one action, then re-query once. State is
-        manipulated directly (not by triggering each widget's own
-        change signal in sequence) specifically to avoid several
-        redundant intermediate run_query()/density-refresh calls -- the
-        UI only needs to reflect the fully-cleared state once, at the
-        end.
-        """
         from aada_explorer.category_fields import BASE_FIELDS
 
         self.search_box.blockSignals(True)
@@ -499,12 +508,6 @@ class AadaExplorerDockWidget(QDockWidget):
     # ------------------------------------------------------------------
 
     def run_query(self):
-        """
-        Run aada_explorer.query.query() with the current filters and
-        refresh ONLY the in-panel preview list + count. Called on every
-        filter change; kept intentionally cheap. The canvas map layer is
-        a SEPARATE, on-demand action -- see fetch_to_map_layer().
-        """
         self.status_label.setText(self._status_text)
 
         if self.provider is None:
@@ -559,15 +562,6 @@ class AadaExplorerDockWidget(QDockWidget):
     # ------------------------------------------------------------------
 
     def fetch_to_map_layer(self):
-        """
-        Build a genuinely NEW QgsVectorLayer from self.current_result
-        and add it to the project. Never replaces or removes a
-        previously fetched layer -- the user manages their own layer
-        cleanup in the Layers panel. The layer's name is generated from
-        the currently active filters via
-        aada_explorer.export.build_result_layer_name(), so repeated
-        fetches with different filters are distinguishable at a glance.
-        """
         if self.current_result is None or len(self.current_result) == 0:
             self.fetch_status_label.setText("Nothing to fetch -- 0 results.")
             return
@@ -578,6 +572,19 @@ class AadaExplorerDockWidget(QDockWidget):
 
         gdf = results_to_geodataframe(self.current_result)
         columns = self._export_columns(self.current_result)
+
+        # Photo browsing: ensure 'photo_id' is on the exported layer if
+        # the checkbox is checked -- a free operation (the column
+        # already exists in self.current_result; nothing is downloaded
+        # here, only the plain schema column is added to the attribute
+        # table so the "View photos" button can read it later).
+        if (
+            self.include_photos_checkbox.isChecked()
+            and self.photo_manifest
+            and "photo_id" in self.current_result.columns
+            and "photo_id" not in columns
+        ):
+            columns = columns + ["photo_id"]
 
         text = self.search_box.text().strip()
         category = self.category_selector.currentText()
@@ -602,3 +609,60 @@ class AadaExplorerDockWidget(QDockWidget):
         if not columns:
             columns = [c for c in DEFAULT_ATTRIBUTE_COLUMNS if c in result.columns]
         return columns
+
+    # ------------------------------------------------------------------
+    # Photo browsing
+    # ------------------------------------------------------------------
+
+    def _on_view_photos_clicked(self):
+        """
+        Read the single selected feature on the current active layer,
+        look up its photo_id against the bundled manifest, and open
+        PhotoCarouselDialog. No image bytes are fetched here -- that
+        only happens inside the carousel, lazily, per photo shown.
+        """
+        from qgis.utils import iface
+        from aada_explorer.photos import get_photos_for_artefact
+
+        self.photos_status_label.setText("")
+
+        if not self.photo_manifest:
+            self.photos_status_label.setText("No photo manifest available.")
+            return
+
+        active_layer = iface.activeLayer()
+        if active_layer is None:
+            self.photos_status_label.setText("No active layer -- select a fetched AADA layer first.")
+            return
+
+        photo_id_field_index = active_layer.fields().indexOf("photo_id")
+        if photo_id_field_index == -1:
+            self.photos_status_label.setText(
+                "Active layer has no 'photo_id' field -- fetch with "
+                "'Include photos when fetching' checked first."
+            )
+            return
+
+        selected_features = list(active_layer.selectedFeatures())
+        if len(selected_features) == 0:
+            self.photos_status_label.setText("No feature selected -- select exactly one point first.")
+            return
+        if len(selected_features) > 1:
+            self.photos_status_label.setText(
+                f"{len(selected_features)} features selected -- select exactly one."
+            )
+            return
+
+        feature = selected_features[0]
+        photo_id = feature.attribute("photo_id")
+        if photo_id is None or str(photo_id).strip() == "":
+            self.photos_status_label.setText("Selected feature has no photo_id value.")
+            return
+
+        photo_refs = get_photos_for_artefact(str(photo_id), self.photo_manifest)
+        if not photo_refs:
+            self.photos_status_label.setText(f"No photos available for '{photo_id}'.")
+            return
+
+        dialog = PhotoCarouselDialog(photo_refs, parent=self)
+        dialog.exec_()

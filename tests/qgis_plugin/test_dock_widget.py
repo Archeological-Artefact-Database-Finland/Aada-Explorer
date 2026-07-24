@@ -33,6 +33,7 @@ def _sample_gdf():
         "Subtype": ["Pyheensilta", "Morby", None, None],
         "Site name": ["Riihi", "Riihi", "Kalliomäki", "Hovi"],
         "Municipality": ["Turku", "Turku", "Espoo", "Vantaa"],
+        "photo_id": ["KM 6746_3", None, None, None],
         "Viking period": [True, False, False, False],
         "Merovingian period": [False, True, False, False],
         "Crusade period": [False, False, False, True],
@@ -51,16 +52,25 @@ class _FakeProvider:
 @pytest.fixture
 def dock(qtbot, monkeypatch):
     """
-    A dock widget instance with _load_provider() short-circuited to
-    inject a fake, in-memory provider -- these tests are about the
-    widget's OWN logic, not about GeoPackage/CSV loading.
+    A dock widget instance with _load_provider() AND
+    _load_photo_manifest() short-circuited, so these tests are isolated
+    from both the real GeoPackage/CSV and the real bundled photo
+    manifest on disk -- otherwise this fixture's behaviour depends on
+    what files happen to exist in the dev checkout, which is exactly
+    what caused test_photo_checkbox_and_button_disabled_when_no_manifest
+    to fail once a real photo_manifest.json existed locally.
     """
     def _fake_load_provider(self):
         self.provider = _FakeProvider(_sample_gdf())
         self.category_options = [ALL_CATEGORIES_LABEL, "Pottery", "Stone tools", "Bronze objects"]
         self._status_text = "Loaded 4 rows (fake provider for testing)."
 
+    def _fake_load_photo_manifest_empty(self):
+        self.photo_manifest = {}
+        self._photo_status_text = "No photo manifest available (test fixture)."
+
     monkeypatch.setattr(AadaExplorerDockWidget, "_load_provider", _fake_load_provider)
+    monkeypatch.setattr(AadaExplorerDockWidget, "_load_photo_manifest", _fake_load_photo_manifest_empty)
 
     widget = AadaExplorerDockWidget()
     qtbot.addWidget(widget)
@@ -527,3 +537,177 @@ def test_era_button_iron_age_selects_correct_periods_and_triggers_query(dock):
 def test_era_buttons_exist_for_all_three_eras(dock):
     from aada_explorer.temporal import ERA_ORDER
     assert set(dock.era_buttons.keys()) == set(ERA_ORDER)
+
+@pytest.fixture
+def dock_with_photos(qtbot, monkeypatch):
+    """Same as `dock`, but also injects a known photo manifest, so
+    photo-related widgets are enabled and testable."""
+    from aada_explorer.photos import PhotoReference
+
+    def _fake_load_provider(self):
+        self.provider = _FakeProvider(_sample_gdf())
+        self.category_options = [ALL_CATEGORIES_LABEL, "Pottery", "Stone tools", "Bronze objects"]
+        self._status_text = "Loaded 4 rows (fake provider for testing)."
+
+    def _fake_load_photo_manifest(self):
+        self.photo_manifest = {
+            "KM 6746_3": [
+                PhotoReference(photo_id="KM 6746_3", suffix="a", geonode_id=934),
+                PhotoReference(photo_id="KM 6746_3", suffix="b", geonode_id=935),
+            ],
+        }
+        self._photo_status_text = "Loaded photo manifest: 1 artefact(s), 2 photo(s)."
+
+    monkeypatch.setattr(AadaExplorerDockWidget, "_load_provider", _fake_load_provider)
+    monkeypatch.setattr(AadaExplorerDockWidget, "_load_photo_manifest", _fake_load_photo_manifest)
+
+    widget = AadaExplorerDockWidget()
+    qtbot.addWidget(widget)
+    return widget
+
+
+def _make_fake_active_layer_with_photo_field(qtbot, monkeypatch, *, has_photo_field, selected_photo_ids, name="TestPointLayer"):
+    """Fake active layer for photo-browsing tests: controls whether
+    the layer has a 'photo_id' field, and what photo_id value(s) its
+    selected feature(s) carry."""
+    fake_features = []
+    for photo_id in selected_photo_ids:
+        feature = MagicMock()
+        feature.attribute.return_value = photo_id
+        fake_features.append(feature)
+
+    fake_layer = MagicMock(name=name)
+    fake_layer.name.return_value = name
+    fake_layer.fields.return_value.indexOf.return_value = 0 if has_photo_field else -1
+    fake_layer.selectedFeatures.return_value = fake_features
+
+    fake_iface = MagicMock()
+    fake_iface.activeLayer.return_value = fake_layer
+
+    import sys
+    monkeypatch.setattr(sys.modules["qgis.utils"], "iface", fake_iface)
+
+    return fake_layer
+
+
+# --- photo manifest loading / widget enablement -----------------------------
+
+def test_photo_checkbox_and_button_disabled_when_no_manifest(dock):
+    # Default `dock` fixture doesn't inject a photo manifest -> disabled
+    assert dock.include_photos_checkbox.isEnabled() is False
+    assert dock.view_photos_button.isEnabled() is False
+
+
+def test_photo_checkbox_and_button_enabled_when_manifest_present(dock_with_photos):
+    assert dock_with_photos.include_photos_checkbox.isEnabled() is True
+    assert dock_with_photos.view_photos_button.isEnabled() is True
+
+
+def test_photo_checkbox_default_unchecked(dock_with_photos):
+    assert dock_with_photos.include_photos_checkbox.isChecked() is False
+
+
+# --- fetch_to_map_layer(): photo_id column inclusion -------------------------
+
+def test_fetch_includes_photo_id_column_when_checkbox_checked(dock_with_photos, fake_qgis_core, monkeypatch):
+    dock_with_photos.include_photos_checkbox.setChecked(True)
+    dock_with_photos.category_selector.setCurrentText(ALL_CATEGORIES_LABEL)
+    dock_with_photos.run_query()
+
+    captured_columns = []
+
+    def _fake_export_layer(gdf, name, columns=None):
+        captured_columns.append(columns)
+        return MagicMock()
+
+    monkeypatch.setattr("aada_explorer.export.export_layer", _fake_export_layer)
+
+    dock_with_photos.fetch_to_map_layer()
+
+    assert "photo_id" in captured_columns[0]
+
+
+def test_fetch_excludes_photo_id_column_when_checkbox_unchecked(dock_with_photos, fake_qgis_core, monkeypatch):
+    dock_with_photos.include_photos_checkbox.setChecked(False)
+    dock_with_photos.category_selector.setCurrentText(ALL_CATEGORIES_LABEL)
+    dock_with_photos.run_query()
+
+    captured_columns = []
+
+    def _fake_export_layer(gdf, name, columns=None):
+        captured_columns.append(columns)
+        return MagicMock()
+
+    monkeypatch.setattr("aada_explorer.export.export_layer", _fake_export_layer)
+
+    dock_with_photos.fetch_to_map_layer()
+
+    assert "photo_id" not in captured_columns[0]
+
+
+# --- view photos: refusal paths -----------------------------------------------
+
+def test_view_photos_no_manifest(dock, fake_qgis_utils):
+    dock._on_view_photos_clicked()
+    assert "no photo manifest" in dock.photos_status_label.text().lower()
+
+
+def test_view_photos_no_active_layer(dock_with_photos, fake_qgis_utils):
+    fake_qgis_utils.iface.activeLayer.return_value = None
+    dock_with_photos._on_view_photos_clicked()
+    assert "no active layer" in dock_with_photos.photos_status_label.text().lower()
+
+
+def test_view_photos_layer_missing_photo_id_field(dock_with_photos, qtbot, monkeypatch):
+    _make_fake_active_layer_with_photo_field(
+        qtbot, monkeypatch, has_photo_field=False, selected_photo_ids=[],
+    )
+    dock_with_photos._on_view_photos_clicked()
+    assert "no 'photo_id' field" in dock_with_photos.photos_status_label.text().lower()
+
+
+def test_view_photos_no_selection(dock_with_photos, qtbot, monkeypatch):
+    _make_fake_active_layer_with_photo_field(
+        qtbot, monkeypatch, has_photo_field=True, selected_photo_ids=[],
+    )
+    dock_with_photos._on_view_photos_clicked()
+    assert "no feature selected" in dock_with_photos.photos_status_label.text().lower()
+
+
+def test_view_photos_multiple_selected(dock_with_photos, qtbot, monkeypatch):
+    _make_fake_active_layer_with_photo_field(
+        qtbot, monkeypatch, has_photo_field=True,
+        selected_photo_ids=["KM 6746_3", "KM 6746_4"],
+    )
+    dock_with_photos._on_view_photos_clicked()
+    assert "2 features selected" in dock_with_photos.photos_status_label.text().lower()
+
+
+def test_view_photos_photo_id_not_in_manifest(dock_with_photos, qtbot, monkeypatch):
+    _make_fake_active_layer_with_photo_field(
+        qtbot, monkeypatch, has_photo_field=True,
+        selected_photo_ids=["KM 9999_1"],
+    )
+    dock_with_photos._on_view_photos_clicked()
+    assert "no photos available" in dock_with_photos.photos_status_label.text().lower()
+
+
+# --- view photos: happy path (carousel opened) --------------------------------
+
+def test_view_photos_success_opens_carousel(dock_with_photos, qtbot, monkeypatch):
+    _make_fake_active_layer_with_photo_field(
+        qtbot, monkeypatch, has_photo_field=True,
+        selected_photo_ids=["KM 6746_3"],
+    )
+
+    mock_dialog_instance = MagicMock()
+    mock_dialog_class = MagicMock(return_value=mock_dialog_instance)
+    monkeypatch.setattr("qgis_plugin.dock_widget.PhotoCarouselDialog", mock_dialog_class)
+
+    dock_with_photos._on_view_photos_clicked()
+
+    mock_dialog_class.assert_called_once()
+    call_args, call_kwargs = mock_dialog_class.call_args
+    photo_refs_passed = call_args[0]
+    assert len(photo_refs_passed) == 2  # KM 6746_3 has 2 photos in the fixture manifest
+    mock_dialog_instance.exec_.assert_called_once()
