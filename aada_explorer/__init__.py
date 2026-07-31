@@ -91,6 +91,7 @@ from .geometry import (
 from .query import (
     DEFAULT_SEARCH_FIELDS,
     FINNISH_TYPE_FIELDS,
+    SEARCHABLE_FIELD_OPTIONS,
     search_text,
     filter_by_category,
     query,
@@ -201,4 +202,7 @@ __all__ = [
     "DEFAULT_GEONODE_BASE_URL", "get_geonode_base_url", "set_geonode_base_url",
     "reset_geonode_base_url", "build_download_url", "load_photo_manifest",
     "get_photos_for_artefact", "PhotoReference"
+
+    "DEFAULT_SEARCH_FIELDS", "FINNISH_TYPE_FIELDS", "SEARCHABLE_FIELD_OPTIONS",
+    "search_text", "filter_by_category", "query",
 ]

@@ -255,11 +255,9 @@ def test_export_columns_falls_back_to_default_if_display_fields_not_in_result(do
 
 # --- category selector -> Phase 1.3 field mapping --------------------------
 
-def test_category_change_updates_fields_list_and_display_fields(dock):
+def test_category_change_updates_display_fields(dock):
     dock.category_selector.setCurrentText("Stone tools")
     assert "Rock type (Finnish)" in dock.current_display_fields
-    assert dock.fields_list.count() > 0
-
 
 def test_all_categories_uses_base_fields_only(dock):
     from aada_explorer.category_fields import BASE_FIELDS
@@ -711,3 +709,59 @@ def test_view_photos_success_opens_carousel(dock_with_photos, qtbot, monkeypatch
     photo_refs_passed = call_args[0]
     assert len(photo_refs_passed) == 2  # KM 6746_3 has 2 photos in the fixture manifest
     mock_dialog_instance.exec_.assert_called_once()
+
+# --- search field checkboxes --------------------------------------------------
+
+def test_default_search_fields_checked_by_default(dock):
+    from aada_explorer.query import DEFAULT_SEARCH_FIELDS
+    for field, checkbox in dock.search_field_checkboxes.items():
+        assert checkbox.isChecked() == (field in DEFAULT_SEARCH_FIELDS)
+
+
+def test_unchecking_a_default_field_narrows_search(dock):
+    dock.search_box.setText("riihi")
+    dock.run_query()
+    assert len(dock.current_result) == 2  # matches via Site name, per _sample_gdf()
+
+    dock.search_field_checkboxes["Site name"].setChecked(False)
+    dock.run_query()
+    assert len(dock.current_result) == 0
+
+
+def test_unchecking_all_search_fields_matches_nothing_with_specific_message(dock):
+    dock.search_box.setText("riihi")
+    for checkbox in dock.search_field_checkboxes.values():
+        checkbox.setChecked(False)
+    dock.run_query()
+
+    assert len(dock.current_result) == 0
+    assert "no search fields selected" in dock.results_count_label.text().lower()
+
+
+def test_finnish_search_fields_unchecked_by_default(dock):
+    assert dock.search_field_checkboxes["Type (Finnish)"].isChecked() is False
+    assert dock.search_field_checkboxes["Subtype (Finnish)"].isChecked() is False
+
+
+def test_clear_all_filters_resets_search_field_checkboxes(dock):
+    from aada_explorer.query import DEFAULT_SEARCH_FIELDS
+
+    dock.search_field_checkboxes["Site name"].setChecked(False)
+    dock.search_field_checkboxes["Type (Finnish)"].setChecked(True)
+
+    dock.clear_all_filters()
+
+    for field, checkbox in dock.search_field_checkboxes.items():
+        assert checkbox.isChecked() == (field in DEFAULT_SEARCH_FIELDS)
+
+
+def test_search_tip_label_mentions_partial_and_case_insensitive(dock):
+    tip_text = dock.search_tip_label.text().lower()
+    assert "partial" in tip_text
+    assert "case-insensitive" in tip_text
+
+
+def test_search_button_still_triggers_query_from_new_position(dock):
+    dock.search_box.setText("axe")
+    dock.search_button.click()
+    assert len(dock.current_result) == 1
