@@ -52,6 +52,13 @@ DEFAULT_SEARCH_FIELDS: List[str] = ["Type", "Subtype", "Site name", "Municipalit
 # DEFAULT_SEARCH_FIELDS itself (see module docstring).
 FINNISH_TYPE_FIELDS: List[str] = ["Type (Finnish)", "Subtype (Finnish)"]
 
+# Fields offered to the UI as searchable-field checkboxes: the default
+# English fields plus the opt-in Finnish variants. English fields are
+# checked by default in the UI (matching DEFAULT_SEARCH_FIELDS); Finnish
+# fields are available but unchecked by default, consistent with the
+# Phase 2.2 decision not to assume they're reliably populated per category.
+SEARCHABLE_FIELD_OPTIONS: List[str] = list(DEFAULT_SEARCH_FIELDS) + list(FINNISH_TYPE_FIELDS)
+
 
 def search_text(
     df: pd.DataFrame,
@@ -70,8 +77,12 @@ def search_text(
         Search string. Matched as a case-insensitive substring against
         each field in `fields`. Empty/whitespace-only -> zero rows.
     fields : sequence of str, optional
-        Columns to search. Defaults to DEFAULT_SEARCH_FIELDS
-        (Type, Subtype, Site name, Municipality) if not given.
+        Columns to search. None (default) -> DEFAULT_SEARCH_FIELDS.
+        An explicit empty list ([]) means "search zero fields" -> always
+        returns zero rows -- this mirrors the None-means-skip /
+        explicit-empty-means-match-nothing convention query()'s own
+        categories/periods arguments already use, rather than silently
+        falling back to the default (the previous behaviour).
 
     Returns
     -------
@@ -84,7 +95,7 @@ def search_text(
     KeyError
         If any requested field is not a column in df.
     """
-    search_fields = list(fields) if fields else list(DEFAULT_SEARCH_FIELDS)
+    search_fields = list(fields) if fields is not None else list(DEFAULT_SEARCH_FIELDS)
 
     missing = [f for f in search_fields if f not in df.columns]
     if missing:
@@ -157,6 +168,7 @@ def query(
     periods=None,
     area=None,
     area_predicate: str = DEFAULT_AREA_PREDICATE,
+    search_fields: Optional[Sequence[str]] = None,
 ) -> pd.DataFrame:
     """
     Combined search/category/temporal/area query with AND logic across
@@ -165,40 +177,35 @@ def query(
     Parameters
     ----------
     df : pd.DataFrame
-        Table to query (a GeoDataFrame works too -- REQUIRED to be one,
-        with a 'geometry' column in EPSG:4326, if `area` is supplied).
+        Table to query (a GeoDataFrame works too).
     text : str, optional
-        Passed to search_text() if not None. See search_text()'s own
-        docstring for its empty-string contract.
+        Passed to search_text() if not None.
     categories : str or sequence of str, optional
         Passed to filter_by_category() if not None.
     periods : str or sequence of str, optional
         Passed to filter_by_period() if not None.
     area : shapely.geometry.Polygon or MultiPolygon, optional
-        Passed to filter_by_area() if not None. df must be a
-        GeoDataFrame with geometry already in EPSG:4326 -- see
-        aada_explorer.spatial.filter_by_area's CRS CONTRACT for why this
-        function does not reproject anything on the caller's behalf.
+        Passed to filter_by_area() if not None.
     area_predicate : {"intersects", "within"}
-        Passed to filter_by_area() if `area` is supplied. Ignored
-        otherwise. Defaults to "intersects".
+        Passed to filter_by_area() if `area` is supplied.
+    search_fields : sequence of str, optional
+        Passed to search_text() as its `fields` argument, ONLY when
+        `text` is not None (ignored entirely otherwise). None (default)
+        -> search_text()'s own default fields. An explicit list --
+        including an empty list -- scopes (or, if empty, zeroes out)
+        which columns are searched, following the same convention
+        `categories`/`periods` already use.
 
     Returns
     -------
     pd.DataFrame
-        Rows satisfying ALL supplied filters (AND logic). If every
-        filter argument is None, returns df unchanged (a copy). Row
-        order preserved throughout.
-
-    Raises
-    ------
-    KeyError, ValueError, TypeError
-        Propagated from whichever underlying filter raised it.
+        Rows satisfying ALL supplied filters (AND logic). Row order
+        preserved throughout.
     """
     result = df
 
     if text is not None:
-        result = search_text(result, text)
+        result = search_text(result, text, fields=search_fields)
 
     if categories is not None:
         result = filter_by_category(result, categories)

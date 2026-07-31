@@ -340,3 +340,49 @@ def test_query_area_predicate_within_vs_intersects():
 
     assert len(result_intersects) == 1  # boundary point included
     assert len(result_within) == 0      # boundary point excluded
+
+def test_search_explicit_empty_fields_list_matches_nothing():
+    result = search_text(_sample_df(), "axe", fields=[])
+    assert len(result) == 0
+
+
+def test_search_fields_none_still_uses_default():
+    result = search_text(_sample_df(), "axe", fields=None)
+    assert len(result) == 1
+
+
+# --- query(): search_fields parameter ---------------------------------------
+
+def test_query_search_fields_scopes_search():
+    df = _combo_sample_df()
+    # "riihi" only appears in Site name -- scoping search to Subtype
+    # only should find nothing.
+    result = query(df, text="riihi", search_fields=["Subtype"])
+    assert len(result) == 0
+
+
+def test_query_search_fields_none_uses_default():
+    df = _combo_sample_df()
+    result_default = query(df, text="riihi")
+    result_explicit_none = query(df, text="riihi", search_fields=None)
+    assert list(result_default["Site id"]) == list(result_explicit_none["Site id"])
+
+
+def test_query_search_fields_empty_list_matches_nothing():
+    df = _combo_sample_df()
+    result = query(df, text="riihi", search_fields=[])
+    assert len(result) == 0
+
+
+def test_query_search_fields_ignored_when_text_is_none():
+    df = _combo_sample_df()
+    # search_fields should have no effect at all when text=None, since
+    # search_text() is never invoked in that case.
+    result = query(df, text=None, search_fields=[])
+    assert len(result) == len(df)
+
+
+def test_searchable_field_options_includes_default_and_finnish_fields():
+    from aada_explorer.query import SEARCHABLE_FIELD_OPTIONS
+    assert set(DEFAULT_SEARCH_FIELDS) <= set(SEARCHABLE_FIELD_OPTIONS)
+    assert set(FINNISH_TYPE_FIELDS) <= set(SEARCHABLE_FIELD_OPTIONS)

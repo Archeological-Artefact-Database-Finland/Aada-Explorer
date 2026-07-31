@@ -4,42 +4,38 @@ qgis_plugin.dock_widget
 
 The AADA Explorer dock widget.
 
-Phase 4.2/4.3: search box, category selector, temporal timeline
-(with filter-reactive density and era shortcut buttons), area filter
-(selected polygon feature(s) or current map view).
+Search: a free-text box scoped to a user-selected subset of searchable
+fields (checkboxes, from aada_explorer.query.SEARCHABLE_FIELD_OPTIONS --
+the default English fields checked by default, Finnish-named variants
+available but unchecked). A tip label above the search box explains the
+case-insensitive, partial-match search behaviour. The "Search" button
+itself is deliberately placed BELOW "Clear all filters" -- search text
+still applies live via Enter or any other filter change (search is not
+gated on clicking this button), but its position nudges the intended
+workflow: set up category/period/area filters first, use search as a
+final refinement.
 
-Phase 4.4 + usability revisions: combined query() results can be
-converted to a real QGIS map layer via export_layer(), only on demand
-via the "Fetch results to map layer" button -- every click creates a
-GENUINELY NEW, uniquely-named QgsVectorLayer (named from active
-filters via aada_explorer.export.build_result_layer_name()), never
-replacing a previous fetch. "Clear all filters" resets every filter
-widget in one action.
+The category selector still drives which extra fields are used as the
+FETCHED LAYER's attribute columns (aada_explorer.category_fields), but
+that mapping is no longer shown as a separate list in the panel -- see
+the module history for why (decluttering / repurposing that UI slot for
+search-field selection instead). current_display_fields is still
+computed and used internally by _export_columns().
 
-PHOTO BROWSING (this version)
----------------------------------
-Adds an "Include photos when fetching" checkbox and a "View photos for
-selected feature" button. When checked, fetch_to_map_layer() ensures the
-'photo_id' schema column is present on the exported layer's attribute
-table (in addition to whatever the category-based display fields
-specify) -- this is a local, free operation (the column already exists
-in self.current_result; nothing is downloaded). Clicking "View photos"
-reads the single selected feature on the CURRENT ACTIVE LAYER, looks up
-its photo_id against the bundled photo manifest
-(aada_explorer.photos.get_photos_for_artefact), and opens
-photo_carousel.PhotoCarouselDialog -- which is the only place actual
-image bytes are ever fetched, and only for the ONE photo currently
-shown in the carousel. See aada_explorer.photos and
-qgis_plugin.photo_carousel for the full architecture rationale.
+Category selector, temporal timeline (with filter-reactive density and
+era shortcut buttons), area filter (selected polygon feature(s) or
+current map view), on-demand map layer fetching (new, uniquely-named
+layer every fetch), "Clear all filters", and photo browsing (opt-in
+checkbox + lazy carousel dialog, GeoNode credentials prompt) are
+unchanged from prior revisions -- see each section's own docstring below.
 
 DATA SOURCE RESOLUTION
 -------------------------
 Prefers a bundled data/master_data.csv, building/caching the runtime
 GeoPackage via aada_explorer.runtime_cache, cached under QGIS's profile
 settings directory. Falls back to DEV_FALLBACK_GPKG_PATH for dev
-checkouts. The photo manifest (data/photo_manifest.json) has NO such
-fallback -- photo browsing is simply unavailable (checkbox/button
-disabled, with an explanatory status message) if it isn't bundled.
+checkouts. The photo manifest (data/photo_manifest.json) has no such
+fallback -- photo browsing is simply unavailable if it isn't bundled.
 """
 
 import os
@@ -55,6 +51,39 @@ from qgis.core import QgsProject, QgsWkbTypes
 from .timeline_widget import PeriodTimelineWidget
 from .photo_carousel import PhotoCarouselDialog
 
+from qgis.PyQt.QtWidgets import QDialog, QLineEdit as _QLineEdit, QFormLayout, QDialogButtonBox
+
+
+class _GeonodeCredentialsDialog(QDialog):
+    """Small modal prompt for GeoNode username/password, used only to
+    call aada_explorer.photos.set_geonode_credentials(). Credentials are
+    never persisted by this dialog -- see that function's docstring."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("GeoNode credentials")
+
+        self.username_field = _QLineEdit()
+        self.password_field = _QLineEdit()
+        self.password_field.setEchoMode(_QLineEdit.Password)
+
+        form = QFormLayout()
+        form.addRow("Username:", self.username_field)
+        form.addRow("Password:", self.password_field)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout()
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+        self.setLayout(layout)
+
+    def credentials(self):
+        return self.username_field.text(), self.password_field.text()
+
+
 # --- Config: dataset resolution -------------------------------------------
 PLUGIN_DIR = os.path.dirname(__file__)
 BUNDLED_CSV_PATH = os.path.join(PLUGIN_DIR, "data", "master_data.csv")
@@ -68,6 +97,11 @@ ALL_CATEGORIES_LABEL = "All categories"
 
 PREVIEW_COLUMNS = ["Site id", "Category", "Type", "Municipality"]
 
+SEARCH_TIP_TEXT = (
+    "Search matches partial text, case-insensitively (e.g. 'spea' matches "
+    "'spear'). Choose which fields to search below. Database is in English."
+)
+
 
 class AadaExplorerDockWidget(QDockWidget):
 
@@ -79,9 +113,10 @@ class AadaExplorerDockWidget(QDockWidget):
         self.category_options = [ALL_CATEGORIES_LABEL]
         self.selected_periods = []
         self.selected_area = None         # shapely Polygon/MultiPolygon, or None
-        self.current_display_fields = []  # kept in sync with fields_list
+        self.current_display_fields = []  # kept in sync with category selection
         self.current_result = None        # last computed query result (for the fetch button)
         self.photo_manifest = {}          # {base_photo_id: [PhotoReference, ...]}
+        self.search_field_checkboxes = {} # {field_name: QCheckBox}
 
         self._load_provider()
         self._load_photo_manifest()
@@ -94,27 +129,31 @@ class AadaExplorerDockWidget(QDockWidget):
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
-        # --- Search box ---
+        # --- Search (box + tip stay near the top; button moves below
+        # "Clear all filters" -- see module docstring) ---
         layout.addWidget(QLabel("Search:"))
-        search_row = QHBoxLayout()
+
+        self.search_tip_label = QLabel(SEARCH_TIP_TEXT)
+        self.search_tip_label.setWordWrap(True)
+        layout.addWidget(self.search_tip_label)
+
         self.search_box = QLineEdit()
         self.search_box.setPlaceholderText("e.g. kirves, comb ware, riihi ...")
-        self.search_button = QPushButton("Search")
-        search_row.addWidget(self.search_box)
-        search_row.addWidget(self.search_button)
-        layout.addLayout(search_row)
+        layout.addWidget(self.search_box)
+
+        layout.addWidget(QLabel("Search fields:"))
+        from aada_explorer.query import SEARCHABLE_FIELD_OPTIONS, DEFAULT_SEARCH_FIELDS
+        for field in SEARCHABLE_FIELD_OPTIONS:
+            checkbox = QCheckBox(field)
+            checkbox.setChecked(field in DEFAULT_SEARCH_FIELDS)
+            layout.addWidget(checkbox)
+            self.search_field_checkboxes[field] = checkbox
 
         # --- Category selector ---
         layout.addWidget(QLabel("Category:"))
         self.category_selector = QComboBox()
         self.category_selector.addItems(self.category_options)
         layout.addWidget(self.category_selector)
-
-        # --- Extra fields shown for the selected category (Phase 1.3 mapping) ---
-        layout.addWidget(QLabel("Fields shown for this category (also used as the exported layer's attribute columns):"))
-        self.fields_list = QListWidget()
-        self.fields_list.setMaximumHeight(100)
-        layout.addWidget(self.fields_list)
 
         # --- Temporal timeline ---
         layout.addWidget(QLabel(
@@ -165,6 +204,10 @@ class AadaExplorerDockWidget(QDockWidget):
         self.clear_all_button = QPushButton("Clear all filters")
         layout.addWidget(self.clear_all_button)
 
+        # --- Search button (deliberately placed here -- see module docstring) ---
+        self.search_button = QPushButton("Search")
+        layout.addWidget(self.search_button)
+
         # --- Results count / empty-state messaging ---
         self.results_count_label = QLabel("Results: -")
         layout.addWidget(self.results_count_label)
@@ -187,10 +230,13 @@ class AadaExplorerDockWidget(QDockWidget):
 
         view_photos_row = QHBoxLayout()
         self.view_photos_button = QPushButton("View photos for selected feature")
+        self.set_credentials_button = QPushButton("Set GeoNode credentials...")
+        view_photos_row.addWidget(self.view_photos_button)
+        view_photos_row.addWidget(self.set_credentials_button)
+        layout.addLayout(view_photos_row)
+
         self.photos_status_label = QLabel(self._photo_status_text)
         self.photos_status_label.setWordWrap(True)
-        view_photos_row.addWidget(self.view_photos_button)
-        layout.addLayout(view_photos_row)
         layout.addWidget(self.photos_status_label)
 
         photos_available = bool(self.photo_manifest)
@@ -207,6 +253,8 @@ class AadaExplorerDockWidget(QDockWidget):
         # --- Wiring ---
         self.search_button.clicked.connect(self._on_search_or_category_changed)
         self.search_box.returnPressed.connect(self._on_search_or_category_changed)
+        for checkbox in self.search_field_checkboxes.values():
+            checkbox.stateChanged.connect(self._on_search_or_category_changed)
         self.category_selector.currentTextChanged.connect(self._on_category_changed)
         self.timeline.periodSelectionChanged.connect(self._on_period_selection_changed)
         self.clear_timeline_button.clicked.connect(self.timeline.clear_selection)
@@ -216,11 +264,10 @@ class AadaExplorerDockWidget(QDockWidget):
         self.clear_all_button.clicked.connect(self.clear_all_filters)
         self.fetch_button.clicked.connect(self.fetch_to_map_layer)
         self.view_photos_button.clicked.connect(self._on_view_photos_clicked)
+        self.set_credentials_button.clicked.connect(self._on_set_credentials_clicked)
 
-        # Initialise fields list, timeline density, and run an unfiltered
-        # query once, so the panel isn't blank on first open. Does NOT
-        # touch the canvas -- the map layer is only ever created via the
-        # fetch button, never automatically.
+        # Initialise display fields, timeline density, and run an
+        # unfiltered query once, so the panel isn't blank on first open.
         self._on_category_changed(self.category_selector.currentText())
 
     # ------------------------------------------------------------------
@@ -281,12 +328,6 @@ class AadaExplorerDockWidget(QDockWidget):
         )
 
     def _load_photo_manifest(self):
-        """
-        Load the bundled photo manifest, if present. No dev fallback --
-        photo browsing is an optional feature that simply stays
-        unavailable (checkbox/button disabled) if the manifest isn't
-        bundled, unlike the core dataset which the whole plugin depends on.
-        """
         from aada_explorer.photos import load_photo_manifest
 
         if not os.path.isfile(BUNDLED_PHOTO_MANIFEST_PATH):
@@ -309,7 +350,19 @@ class AadaExplorerDockWidget(QDockWidget):
             self._photo_status_text = f"Failed to load photo manifest:\n{exc}"
 
     # ------------------------------------------------------------------
-    # Category selector -> Phase 1.3 field mapping
+    # Search field scoping
+    # ------------------------------------------------------------------
+
+    def _current_search_fields(self):
+        """Return the list of currently-checked searchable field names.
+        May be empty if the user has unchecked every box -- search_text()
+        (via query()'s search_fields passthrough) correctly treats an
+        explicit empty list as "match nothing", not "use the default"."""
+        return [field for field, checkbox in self.search_field_checkboxes.items() if checkbox.isChecked()]
+
+    # ------------------------------------------------------------------
+    # Category selector -> Phase 1.3 field mapping (export columns only;
+    # no longer shown as a separate list in the panel)
     # ------------------------------------------------------------------
 
     def _on_category_changed(self, category_text):
@@ -317,16 +370,12 @@ class AadaExplorerDockWidget(QDockWidget):
             BASE_FIELDS, get_display_fields_for_category,
         )
 
-        self.fields_list.clear()
-
         if category_text == ALL_CATEGORIES_LABEL:
             fields = BASE_FIELDS
         else:
             fields = get_display_fields_for_category(category_text)
 
         self.current_display_fields = list(fields)
-        self.fields_list.addItems(fields)
-
         self._on_search_or_category_changed()
 
     def _on_search_or_category_changed(self):
@@ -348,6 +397,7 @@ class AadaExplorerDockWidget(QDockWidget):
             text=text if text else None,
             categories=None if category == ALL_CATEGORIES_LABEL else category,
             area=self.selected_area,
+            search_fields=self._current_search_fields(),
         )
 
     def _refresh_timeline_density(self):
@@ -480,18 +530,22 @@ class AadaExplorerDockWidget(QDockWidget):
 
     def clear_all_filters(self):
         from aada_explorer.category_fields import BASE_FIELDS
+        from aada_explorer.query import DEFAULT_SEARCH_FIELDS
 
         self.search_box.blockSignals(True)
         self.search_box.clear()
         self.search_box.blockSignals(False)
 
+        for field, checkbox in self.search_field_checkboxes.items():
+            checkbox.blockSignals(True)
+            checkbox.setChecked(field in DEFAULT_SEARCH_FIELDS)
+            checkbox.blockSignals(False)
+
         self.category_selector.blockSignals(True)
         self.category_selector.setCurrentIndex(0)  # ALL_CATEGORIES_LABEL is always index 0
         self.category_selector.blockSignals(False)
 
-        self.fields_list.clear()
         self.current_display_fields = list(BASE_FIELDS)
-        self.fields_list.addItems(BASE_FIELDS)
 
         self.timeline.selected = set()
         self.timeline.update()
@@ -528,6 +582,7 @@ class AadaExplorerDockWidget(QDockWidget):
             categories=None if category == ALL_CATEGORIES_LABEL else category,
             periods=self.selected_periods if self.selected_periods else None,
             area=self.selected_area,
+            search_fields=self._current_search_fields(),
         )
 
         self.current_result = result
@@ -538,11 +593,18 @@ class AadaExplorerDockWidget(QDockWidget):
         n = len(result)
 
         if n == 0:
-            self.results_count_label.setText(
-                "Results: 0 -- no matching artefacts for the current "
-                "search / category / period / area filters. Try widening "
-                "one of them."
-            )
+            text = self.search_box.text().strip()
+            if text and not self._current_search_fields():
+                self.results_count_label.setText(
+                    "Results: 0 -- no search fields selected. Check at "
+                    "least one field above to search."
+                )
+            else:
+                self.results_count_label.setText(
+                    "Results: 0 -- no matching artefacts for the current "
+                    "search / category / period / area filters. Try widening "
+                    "one of them."
+                )
             self.results_list.clear()
             return
 
@@ -573,11 +635,6 @@ class AadaExplorerDockWidget(QDockWidget):
         gdf = results_to_geodataframe(self.current_result)
         columns = self._export_columns(self.current_result)
 
-        # Photo browsing: ensure 'photo_id' is on the exported layer if
-        # the checkbox is checked -- a free operation (the column
-        # already exists in self.current_result; nothing is downloaded
-        # here, only the plain schema column is added to the attribute
-        # table so the "View photos" button can read it later).
         if (
             self.include_photos_checkbox.isChecked()
             and self.photo_manifest
@@ -615,12 +672,6 @@ class AadaExplorerDockWidget(QDockWidget):
     # ------------------------------------------------------------------
 
     def _on_view_photos_clicked(self):
-        """
-        Read the single selected feature on the current active layer,
-        look up its photo_id against the bundled manifest, and open
-        PhotoCarouselDialog. No image bytes are fetched here -- that
-        only happens inside the carousel, lazily, per photo shown.
-        """
         from qgis.utils import iface
         from aada_explorer.photos import get_photos_for_artefact
 
@@ -666,3 +717,17 @@ class AadaExplorerDockWidget(QDockWidget):
 
         dialog = PhotoCarouselDialog(photo_refs, parent=self)
         dialog.exec_()
+
+    def _on_set_credentials_clicked(self):
+        from aada_explorer.photos import set_geonode_credentials
+
+        dialog = _GeonodeCredentialsDialog(parent=self)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+
+        username, password = dialog.credentials()
+        try:
+            set_geonode_credentials(username, password)
+            self.photos_status_label.setText("GeoNode credentials set for this session.")
+        except ValueError as exc:
+            self.photos_status_label.setText(f"Could not set credentials: {exc}")
