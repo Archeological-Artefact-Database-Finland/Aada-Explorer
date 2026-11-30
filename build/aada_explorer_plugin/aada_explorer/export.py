@@ -16,6 +16,17 @@ CRS
 ----
 results_to_geodataframe() reprojects to the CURRENT working CRS
 (aada_explorer.crs_config.get_working_epsg(), read live).
+
+QGIS 3.38+ / QGIS 4 FIELD TYPES
+-----------------------------------
+QgsField(name, QVariant.X) is deprecated from QGIS 3.38 (it emits a
+DeprecationWarning on every call) and is removed together with
+QVariant.Type in the Qt6-based QGIS 4. The replacement is
+QgsField(name, QMetaType.Type.X). QMetaType.Type only exists from
+QGIS 3.38, so _qgis_field_type_for_dtype() picks between the two by
+Qgis.versionInt(): QMetaType on 3.38 and newer, QVariant on anything
+older. Drop the QVariant branch (and QVARIANT_FALLBACK below) once
+older 3.x releases no longer need supporting.
 """
 
 from __future__ import annotations
@@ -29,12 +40,17 @@ from .geometry import build_point_geometry
 from .crs_config import get_working_epsg
 from .category_fields import BASE_FIELDS
 from .schema import DATING_CRITERION_FIELD
+from .temporal import get_era_for_period, ERA_ORDER
 
 if TYPE_CHECKING:
     from qgis.core import QgsVectorLayer
 
 
 DEFAULT_ATTRIBUTE_COLUMNS: List[str] = BASE_FIELDS + [DATING_CRITERION_FIELD]
+
+# First QGIS release (3.38.0) with QgsField(name, QMetaType.Type) and
+# the QMetaType.Type enum exposed to Python -- see module docstring.
+QMETATYPE_FIELD_API_MIN_VERSION = 33800
 
 
 # ---------------------------------------------------------------------------
@@ -44,7 +60,6 @@ DEFAULT_ATTRIBUTE_COLUMNS: List[str] = BASE_FIELDS + [DATING_CRITERION_FIELD]
 LAYER_NAME_PREFIX = "AADA"
 MAX_TEXT_COMPONENT_LENGTH = 40
 MAX_CATEGORY_COMPONENTS_LISTED = 3
-MAX_PERIOD_COMPONENTS_LISTED = 3
 
 
 def _truncate(value: str, max_length: int) -> str:
@@ -64,6 +79,20 @@ def build_result_layer_name(
     """
     Build a short, human-readable layer name from the same filter
     arguments aada_explorer.query.query() accepts.
+
+    PERIOD NAMING (era-grouped)
+    -------------------------------
+    - Exactly one period selected -> shown by its own name (e.g.
+      "Viking period"), unchanged from before.
+    - More than one period selected -> grouped by broad era
+      (aada_explorer.temporal.get_era_for_period / ERA_ORDER) rather
+      than listed individually or collapsed to a bare count. If every
+      selected period falls within a single era, that era's name alone
+      is used (e.g. "Stone Age") regardless of how many fine-grained
+      periods within it are selected. If selections span two or three
+      eras, all involved era names are included, in chronological
+      (ERA_ORDER) order regardless of selection/input order (e.g.
+      "Stone Age, Iron Age").
     """
     components = []
 
@@ -84,10 +113,26 @@ def build_result_layer_name(
         period_list = [periods] if isinstance(periods, str) else list(periods)
         period_list = [p for p in period_list if p]
         if period_list:
-            if len(period_list) <= MAX_PERIOD_COMPONENTS_LISTED:
-                components.append(", ".join(period_list))
+            if len(period_list) == 1:
+                components.append(period_list[0])
             else:
-                components.append(f"{len(period_list)} periods")
+                eras_involved = []
+                for period in period_list:
+                    try:
+                        era = get_era_for_period(period)
+                    except KeyError:
+                        era = None
+                    if era is not None and era not in eras_involved:
+                        eras_involved.append(era)
+                if eras_involved:
+                    ordered_eras = [e for e in ERA_ORDER if e in eras_involved]
+                    components.append(", ".join(ordered_eras))
+                else:
+                    # Fallback for the (normally unreachable) case where
+                    # none of the given period names resolve to a known
+                    # era -- always produce SOMETHING rather than
+                    # silently dropping the period component.
+                    components.append(f"{len(period_list)} periods")
 
     if area is not None:
         components.append("area")
@@ -96,7 +141,6 @@ def build_result_layer_name(
         return f"{prefix}: All results"
 
     return f"{prefix}: " + " · ".join(components)
-
 
 # ---------------------------------------------------------------------------
 # results_to_geodataframe
@@ -136,17 +180,37 @@ def results_to_geodataframe(
 # ---------------------------------------------------------------------------
 
 def _qgis_field_type_for_dtype(dtype) -> "int":
-    from qgis.PyQt.QtCore import QVariant
+    """
+    Map a pandas dtype to the QGIS field type constant QgsField expects
+    on THIS QGIS version -- QMetaType.Type on 3.38+ (and QGIS 4), the
+    older QVariant.Type below that. See module docstring.
+    """
+    from qgis.core import Qgis
+
+    if Qgis.versionInt() >= QMETATYPE_FIELD_API_MIN_VERSION:
+        from qgis.PyQt.QtCore import QMetaType
+        bool_type = QMetaType.Type.Bool
+        integer_type = QMetaType.Type.LongLong
+        float_type = QMetaType.Type.Double
+        datetime_type = QMetaType.Type.QDateTime
+        string_type = QMetaType.Type.QString
+    else:  # QVARIANT_FALLBACK: QGIS < 3.38
+        from qgis.PyQt.QtCore import QVariant
+        bool_type = QVariant.Bool
+        integer_type = QVariant.LongLong
+        float_type = QVariant.Double
+        datetime_type = QVariant.DateTime
+        string_type = QVariant.String
 
     if pd.api.types.is_bool_dtype(dtype):
-        return QVariant.Bool
+        return bool_type
     if pd.api.types.is_integer_dtype(dtype):
-        return QVariant.LongLong
+        return integer_type
     if pd.api.types.is_float_dtype(dtype):
-        return QVariant.Double
+        return float_type
     if pd.api.types.is_datetime64_any_dtype(dtype):
-        return QVariant.DateTime
-    return QVariant.String
+        return datetime_type
+    return string_type
 
 
 def export_layer(
@@ -168,7 +232,7 @@ def export_layer(
 
     try:
         from qgis.core import (
-            QgsVectorLayer, QgsFeature, QgsGeometry, QgsField, QgsFields,
+            QgsVectorLayer, QgsFeature, QgsGeometry, QgsField,
         )
     except ImportError as exc:
         raise RuntimeError(
@@ -188,10 +252,15 @@ def export_layer(
     layer = QgsVectorLayer(f"Point?crs=epsg:{epsg}", layer_name, "memory")
     provider = layer.dataProvider()
 
-    fields = QgsFields()
-    for col in attribute_columns:
-        fields.append(QgsField(col, _qgis_field_type_for_dtype(gdf[col].dtype)))
-    provider.addAttributes(fields)
+    # A plain list of QgsField (what QgsVectorDataProvider.addAttributes()
+    # is declared to take) rather than a QgsFields container: the
+    # container happens to be accepted on QGIS 3.x, but QGIS 4's
+    # stricter type checking is not guaranteed to allow it.
+    field_list = [
+        QgsField(col, _qgis_field_type_for_dtype(gdf[col].dtype))
+        for col in attribute_columns
+    ]
+    provider.addAttributes(field_list)
     layer.updateFields()
 
     features = []

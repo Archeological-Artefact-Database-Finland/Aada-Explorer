@@ -22,7 +22,18 @@ INTERACTION
 - Click a marker to toggle it in/out of the current selection (multi-
   select; filter_by_period() itself is an OR across whichever periods
   are passed to it, so selecting several markers means "match any of
-  these periods").
+  these periods"). The clicked marker also becomes the RANGE ANCHOR
+  for the next shift-click (see below).
+- Shift+click a marker to select the whole contiguous run of periods
+  between the range anchor (the last marker clicked WITHOUT shift) and
+  the shift-clicked one, inclusive -- REPLACING the current selection,
+  the same way shift-click range-selects in a typical file manager or
+  list widget. This is the quick way to grab e.g. "everything from
+  Early Roman IA through Viking period" without clicking each marker
+  individually. The anchor itself doesn't move on a shift-click, so
+  repeated shift-clicks after the first keep extending/shrinking the
+  range from that same starting point rather than from wherever the
+  previous shift-click landed.
 - Selected markers are drawn filled/accented; unselected are outlined.
 - Marker radius scales with that period's row count (density), so dense
   periods are visually bigger than sparse ones, per the checklist's
@@ -75,7 +86,8 @@ COLOR_LABEL = QColor(60, 60, 60)
 class PeriodTimelineWidget(QWidget):
     """
     Custom timeline widget. See module docstring for interaction model
-    and the fallback-bucket limitation.
+    (including shift-click range selection) and the fallback-bucket
+    limitation.
     """
 
     periodSelectionChanged = pyqtSignal(list)
@@ -92,6 +104,7 @@ class PeriodTimelineWidget(QWidget):
         self.period_order = list(period_order)
         self.density = {p: 0 for p in self.period_order}
         self.selected = set()
+        self._range_anchor_index = None  # see module docstring's shift-click behaviour
 
         self.setMouseTracking(True)  # needed for hover tooltips
         self.setMinimumHeight(70)
@@ -113,6 +126,7 @@ class PeriodTimelineWidget(QWidget):
     def clear_selection(self):
         if self.selected:
             self.selected = set()
+            self._range_anchor_index = None
             self.update()
             self.periodSelectionChanged.emit([])
 
@@ -165,7 +179,7 @@ class PeriodTimelineWidget(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         baseline_y = self._baseline_y()
         last_x = self._marker_x(len(self.period_order) - 1) if self.period_order else 24
@@ -221,10 +235,27 @@ class PeriodTimelineWidget(QWidget):
         if period is None:
             return
 
-        if period in self.selected:
-            self.selected.remove(period)
+        index = self.period_order.index(period)
+        shift_held = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+
+        if shift_held and self._range_anchor_index is not None:
+            # Range-select from the anchor to the clicked marker,
+            # inclusive, REPLACING the current selection -- see module
+            # docstring's shift-click paragraph. The anchor deliberately
+            # does NOT move here, so a second shift-click still measures
+            # from the original anchor rather than from wherever the
+            # first shift-click landed.
+            start = min(self._range_anchor_index, index)
+            end = max(self._range_anchor_index, index)
+            self.selected = set(self.period_order[start:end + 1])
         else:
-            self.selected.add(period)
+            # Plain click: toggle just this marker, and it becomes the
+            # new anchor for any future shift-click.
+            if period in self.selected:
+                self.selected.remove(period)
+            else:
+                self.selected.add(period)
+            self._range_anchor_index = index
 
         self.update()
 
@@ -252,7 +283,10 @@ class PeriodTimelineWidget(QWidget):
         values from aada_explorer.temporal.PERIOD_ORDER-derived sources).
         Only emits periodSelectionChanged if the resulting selection
         actually differs from the current one, consistent with
-        clear_selection()'s no-op-if-unchanged behaviour.
+        clear_selection()'s no-op-if-unchanged behaviour. Does not
+        change the shift-click range anchor -- an era-button selection
+        isn't a marker click, so there's no new anchor position implied
+        by it.
         """
         new_selection = {p for p in periods if p in self.period_order}
         if new_selection == self.selected:

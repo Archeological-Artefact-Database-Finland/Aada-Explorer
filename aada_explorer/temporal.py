@@ -99,6 +99,35 @@ PHASE_LABELS: Dict[str, str] = {
     "IA": "Iron Age",
 }
 
+PERIOD_TIMES: Dict[str, str] = {
+    "m1" : "Early Mesolithic: 8900-8200 BC",
+    "m2" : "Middle Mesolithic: 8200-6200 BC",
+    "m3" : "Late Mesolithic: 6200-5100 BC",
+    "n1": "Early Neolithic: 5100-3900 BC",
+    "n2": "Middle Neolithic: 3900-2900 BC",
+    "n3" : "Late Neolithic: 2900-2400 BC",
+    "n4" : "Final Neolithic: 2400-1700 BC",
+    "p1" : "Early Bronze Age (Montelius I-III): 1700-1100 BC",
+    "Mon1" : "Montelius Bronze Age sub-period 1", 
+    "Mon2" : "Montelius Bronze Age sub-period 2", 
+    "Mon3" : "Montelius Bronze Age sub-period 3",
+    "p2" : "Late Bronze Age (Montelius IV-VI): 1100-500 BC",
+    "Mon4" : "Montelius Bronze Age sub-period 4", 
+    "Mon5" : "Montelius Bronze Age sub-period 5", 
+    "Mon6" : "Montelius Bronze Age sub-period 6",
+    "r1" : "Early Iron Age (Pre-Roman through Late Roman): 500 BC-400 AD",
+    "Preroman IA" : "Pre-Roman Iron Age: 500-1 BC", 
+    "Early Roman IA" : "Early Roman Iron Age: 0-200 AD", 
+    "Late Roman IA" : "Late Roman Iron Age: 200-400 AD",
+    "Migration period" : "Migration period: 400-600 AD", 
+    "Merovingian period" : "Merovingian period: 600-800 AD", 
+    "Viking period" : "Viking period: 800-1050 AD",
+    "Crusade period" : "Crusade period 1050-1150/1300 AD", 
+    "1100-1300" : "1100-1300 AD",
+    "1400-1500" : "1400-1500 AD",
+    "r2" : "Late Iron Age (Merovingian through Medieval): 600-1530 AD"
+}
+
 # ---------------------------------------------------------------------------
 # ERA_PERIODS -- broad-era grouping of PERIOD_ORDER columns
 # ---------------------------------------------------------------------------

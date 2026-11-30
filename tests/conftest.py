@@ -22,5 +22,3 @@ def _reset_global_config():
     reset_working_epsg()
     reset_geonode_base_url()
     yield
-    reset_working_epsg()
-    reset_geonode_base_url()

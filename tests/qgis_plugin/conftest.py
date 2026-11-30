@@ -36,7 +36,7 @@ from unittest.mock import MagicMock
 import pytest
 
 try:
-    from PyQt5 import QtWidgets, QtGui, QtCore
+    from qgis.PyQt import QtWidgets, QtGui, QtCore
 except ImportError as exc:
     raise ImportError(
         "tests/qgis_plugin/ requires PyQt5 to be installed in this test "
