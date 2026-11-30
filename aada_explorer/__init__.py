@@ -153,14 +153,12 @@ from .spatial import (
 # photos.py -- AADA photo_id -> GeoNode-hosted photo URL resolution
 # ---------------------------------------------------------------------------
 from .photos import (
-    DEFAULT_GEONODE_BASE_URL,
-    get_geonode_base_url,
-    set_geonode_base_url,
-    reset_geonode_base_url,
-    build_download_url,
+    DEFAULT_PHOTO_BASE_URL,
+    PhotoReference,
+    PhotoManifest,
+    normalize_photo_key,
     load_photo_manifest,
     get_photos_for_artefact,
-    PhotoReference,
 )
 
 __all__ = [
@@ -172,7 +170,6 @@ __all__ = [
     "DATING_PERIOD_FIELDS", "DATING_CRITERION_FIELD",
     "SchemaValidationError", "validate_schema", "load_master_data",
     "diff_columns_against_csv",
-    # geometry
     # crs_config
     "DEFAULT_WORKING_EPSG", "get_working_epsg", "set_working_epsg",
     "reset_working_epsg", "temporary_working_epsg",
@@ -180,10 +177,10 @@ __all__ = [
     "SOURCE_WGS84_EPSG", "SOURCE_KKJ_EPSG", "MissingCoordinateError",
     "build_point_geometry", "save_runtime_geopackage", "load_runtime_geopackage",
     # query
-    "DEFAULT_SEARCH_FIELDS", "FINNISH_TYPE_FIELDS",
+    "DEFAULT_SEARCH_FIELDS", "FINNISH_TYPE_FIELDS", "SEARCHABLE_FIELD_OPTIONS",
     "search_text", "filter_by_category", "query",
     # temporal
-    "PERIOD_ORDER", "PHASE_LABELS", "ERA_PERIODS", "ERA_ORDER",
+    "PERIOD_ORDER", "ERA_ORDER", "PHASE_LABELS", "ERA_PERIODS",
     "filter_by_period", "get_period_density",
     "get_periods_for_era", "get_era_for_period",
     # category_fields
@@ -194,15 +191,11 @@ __all__ = [
     # export
     "DEFAULT_ATTRIBUTE_COLUMNS", "results_to_geodataframe", "export_layer",
     "build_result_layer_name",
-    # runtime geopackege
-    "get_or_build_runtime_geopackage"
+    # runtime_cache
+    "get_or_build_runtime_geopackage",
     # spatial
     "ALLOWED_PREDICATES", "DEFAULT_AREA_PREDICATE", "filter_by_area",
     # photos
-    "DEFAULT_GEONODE_BASE_URL", "get_geonode_base_url", "set_geonode_base_url",
-    "reset_geonode_base_url", "build_download_url", "load_photo_manifest",
-    "get_photos_for_artefact", "PhotoReference"
-
-    "DEFAULT_SEARCH_FIELDS", "FINNISH_TYPE_FIELDS", "SEARCHABLE_FIELD_OPTIONS",
-    "search_text", "filter_by_category", "query",
+    "DEFAULT_PHOTO_BASE_URL", "PhotoReference", "PhotoManifest",
+    "normalize_photo_key", "load_photo_manifest", "get_photos_for_artefact",
 ]

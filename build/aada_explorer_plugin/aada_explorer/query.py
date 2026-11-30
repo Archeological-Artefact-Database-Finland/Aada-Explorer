@@ -7,21 +7,41 @@ directly testable/usable in a notebook without needing a GeoPackage on
 disk, and so LocalCsvProvider.search() (and any future provider) can
 delegate to a single shared implementation.
 
-SEARCH SEMANTICS (documented per Phase 2.2 checklist item)
-------------------------------------------------------------
-- Case-insensitivity: both the query string and every searched field's
-  values are lowercased via str.lower() before comparison. This is a
+SEARCH SEMANTICS (documented per Phase 2.2 checklist item; extended for
+the boolean query language and KM-number lookups)
+------------------------------------------------------------------------
+- Case-insensitivity by default: both the query and every searched
+  field's values are lowercased before comparison, UNLESS a term is
+  "quoted", which makes that specific term case-sensitive. This is a
   simple ASCII-plus-Latin-1-style lower(), not locale-aware casefold();
   it is sufficient for AADA's Finnish text because Finnish orthography
-  does not use the Turkish/Azeri dotted vs dotless I distinction that is
-  the main case where .lower() and locale-aware casing diverge.
-- Partial match: substring containment only (e.g. query "ware" matches
-  "Comb ware"). No tokenization, no word-boundary anchoring, no fuzzy /
-  edit-distance matching. A row matches if ANY of the searched fields
-  contains the query as a substring (OR across fields).
-- Empty or whitespace-only query returns zero rows, not the whole table
-  -- an explicit "no results" rather than treating blank as "match all".
+  does not use the Turkish/Azeri dotted vs dotless I distinction that
+  is the main case where .lower() and locale-aware casing diverge.
+- Partial match: substring containment by default (e.g. query "ware"
+  matches "Comb ware"). '*' inside a term acts as a wildcard for any
+  sequence of characters (including none), e.g. "kirv*es" -- see
+  query_language.py's module docstring for the exact rule.
+- Multiple terms can be combined with AND / OR (AND binds tighter,
+  parentheses override), e.g. `axe AND (bronze OR iron)`. Plain,
+  unquoted, unparenthesised words with no AND/OR between them are
+  still treated as ONE multi-word phrase (the pre-existing behaviour,
+  unaffected by any of this) -- AND/OR/quotes are opt-in, not required
+  for a simple search to keep working exactly as before.
+- A bare (unquoted) term that looks like a museum accession number
+  (e.g. "KM 6746_3", or a bare "6746") is matched against
+  Collection/Main number/Subnumber directly instead of the usual
+  text-field substring search -- see km_number.py's module docstring.
+  This happens regardless of which search fields are selected, since
+  accession numbers aren't among the free-text fields at all.
+- Empty or whitespace-only query returns zero rows, not the whole
+  table -- an explicit "no results" rather than treating blank as
+  "match all".
 - Null/NaN values in a searched field never match (safely skipped).
+- A malformed query (unbalanced quotes/parens, a dangling AND/OR, two
+  terms with no operator between them, etc) raises
+  query_language.QuerySyntaxError (re-exported from this module) with
+  a message meant to be shown directly to the person searching, rather
+  than an opaque traceback.
 
 DEFAULT FIELDS
 ---------------
@@ -42,6 +62,7 @@ from __future__ import annotations
 from typing import List, Optional, Sequence
 
 from .spatial import filter_by_area, DEFAULT_AREA_PREDICATE
+from .query_language import parse_query, QuerySyntaxError
 
 import pandas as pd
 
@@ -66,7 +87,10 @@ def search_text(
     fields: Optional[Sequence[str]] = None,
 ) -> pd.DataFrame:
     """
-    Case-insensitive, partial-match text search across one or more columns.
+    Boolean, wildcard-capable, case-insensitive-by-default text search
+    across one or more columns -- see module docstring for the full
+    syntax (AND/OR/parentheses, "quoted" case-sensitivity, '*'
+    wildcards, and KM-number/accession-number terms).
 
     Parameters
     ----------
@@ -74,43 +98,46 @@ def search_text(
         Table to search (a GeoDataFrame works too, since it's a
         DataFrame subclass -- geometry column is untouched).
     query : str
-        Search string. Matched as a case-insensitive substring against
-        each field in `fields`. Empty/whitespace-only -> zero rows.
+        Search string, in the boolean query language described in the
+        module docstring. Empty/whitespace-only -> zero rows.
     fields : sequence of str, optional
-        Columns to search. None (default) -> DEFAULT_SEARCH_FIELDS.
-        An explicit empty list ([]) means "search zero fields" -> always
-        returns zero rows -- this mirrors the None-means-skip /
-        explicit-empty-means-match-nothing convention query()'s own
-        categories/periods arguments already use, rather than silently
-        falling back to the default (the previous behaviour).
+        Columns to search for plain (non-accession-number) terms.
+        None (default) -> DEFAULT_SEARCH_FIELDS. An explicit empty
+        list ([]) means "search zero fields for plain terms" -> those
+        terms always contribute zero matches -- this mirrors the
+        None-means-skip / explicit-empty-means-match-nothing convention
+        query()'s own categories/periods arguments already use, rather
+        than silently falling back to the default. This does NOT
+        suppress KM-number terms, which never consult `fields` at all.
 
     Returns
     -------
     pd.DataFrame
-        Subset of df where at least one requested field contains the
-        query as a case-insensitive substring. Row order preserved.
+        Subset of df satisfying the parsed query. Row order preserved.
 
     Raises
     ------
     KeyError
-        If any requested field is not a column in df.
+        If any requested field is not a column in df (only checked
+        against fields actually used by a plain-text term; an
+        all-accession-number query never touches `fields` and so never
+        raises this).
+    query_language.QuerySyntaxError
+        If `query` is not a valid query (unbalanced quotes/parens, a
+        dangling AND/OR, two terms with no operator between them,
+        etc). The exception's message is written to be shown directly
+        to the person searching.
     """
     search_fields = list(fields) if fields is not None else list(DEFAULT_SEARCH_FIELDS)
-
-    missing = [f for f in search_fields if f not in df.columns]
-    if missing:
-        raise KeyError(f"search_text() field(s) not present in data: {missing}")
 
     if query is None or not query.strip():
         return df.iloc[0:0].copy()
 
-    query_lower = query.strip().lower()
+    ast = parse_query(query)
+    if ast is None:
+        return df.iloc[0:0].copy()
 
-    mask = pd.Series(False, index=df.index)
-    for field in search_fields:
-        col = df[field].astype("string").str.lower()
-        mask = mask | col.str.contains(query_lower, na=False, regex=False)
-
+    mask = ast.mask(df, search_fields)
     return df.loc[mask].copy()
 
 def filter_by_category(
@@ -179,7 +206,8 @@ def query(
     df : pd.DataFrame
         Table to query (a GeoDataFrame works too).
     text : str, optional
-        Passed to search_text() if not None.
+        Passed to search_text() if not None -- see that function's
+        docstring (and this module's) for the boolean query syntax.
     categories : str or sequence of str, optional
         Passed to filter_by_category() if not None.
     periods : str or sequence of str, optional
@@ -193,14 +221,23 @@ def query(
         `text` is not None (ignored entirely otherwise). None (default)
         -> search_text()'s own default fields. An explicit list --
         including an empty list -- scopes (or, if empty, zeroes out)
-        which columns are searched, following the same convention
-        `categories`/`periods` already use.
+        which columns are searched for PLAIN terms, following the same
+        convention `categories`/`periods` already use. KM-number terms
+        within `text` are unaffected either way (see search_text()).
 
     Returns
     -------
     pd.DataFrame
         Rows satisfying ALL supplied filters (AND logic). Row order
         preserved throughout.
+
+    Raises
+    ------
+    query_language.QuerySyntaxError
+        Propagated from search_text() if `text` is not a valid query.
+        Callers (e.g. the dock widget) should catch this and show
+        str(exc) to the user rather than letting it surface as an
+        unhandled exception.
     """
     result = df
 

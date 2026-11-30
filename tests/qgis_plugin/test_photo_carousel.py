@@ -164,3 +164,38 @@ def test_navigating_never_fetches_photos_not_currently_shown(qtbot, monkeypatch)
 
     assert len(fetched_urls) == 1
     assert "934" in fetched_urls[0]  # first photo's geonode_id
+
+def test_artefact_info_label_hidden_when_not_provided(qtbot):
+    dialog = PhotoCarouselDialog(_sample_refs())
+    qtbot.addWidget(dialog)
+    assert dialog.artefact_info_label.isVisible() is False
+
+
+def test_artefact_info_label_shown_and_formatted_when_provided(qtbot):
+    artefact_info = {"Phase": "IA", "Category": "Pottery", "Type": "Comb ware", "Subtype": "Pyheensilta"}
+    dialog = PhotoCarouselDialog(_sample_refs(), artefact_info=artefact_info)
+    qtbot.addWidget(dialog)
+
+    assert dialog.artefact_info_label.isVisible() is True
+    text = dialog.artefact_info_label.text()
+    assert "Iron Age" in text
+    assert "Pottery" in text
+    assert "Comb ware" in text
+    assert "Pyheensilta" in text
+    assert "KM 6746_3" in text
+
+
+def test_artefact_info_label_handles_missing_fields_gracefully(qtbot):
+    dialog = PhotoCarouselDialog(_sample_refs(), artefact_info={})
+    qtbot.addWidget(dialog)
+    assert dialog.artefact_info_label.isVisible() is True
+    assert "—" in dialog.artefact_info_label.text()
+
+import qgis_plugin.photo_carousel as photo_carousel_module
+
+@pytest.fixture(autouse=True)
+def _stub_resolve_url(monkeypatch):
+    monkeypatch.setattr(
+        photo_carousel_module, "resolve_document_download_url",
+        lambda geonode_id, timeout=10.0: f"https://geodata.utu.fi/fake/{geonode_id}",
+    )

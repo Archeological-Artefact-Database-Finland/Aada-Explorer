@@ -61,4 +61,4 @@ class AadaExplorerPlugin:
 
     def _default_dock_area(self):
         from qgis.PyQt.QtCore import Qt
-        return Qt.RightDockWidgetArea
+        return Qt.DockWidgetArea.RightDockWidgetArea

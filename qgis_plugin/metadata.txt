@@ -1,8 +1,9 @@
 [general]
 name=AADA Explorer
-qgisMinimumVersion=3.22
+qgisMinimumVersion=3.30
+qgisMaximumVersion=4.99
 description=Search, filter by category, and filter by time period across the AADA archaeological artefact dataset (offline-first, University of Turku).
-version=0.1
+version=0.7
 author=Elias Koskinen
 email=anteko@utu.fi
 

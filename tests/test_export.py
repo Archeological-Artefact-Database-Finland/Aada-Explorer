@@ -136,15 +136,32 @@ def test_layer_name_collapses_many_categories_to_count():
     assert name == "AADA: 4 categories"
 
 
-def test_layer_name_lists_few_periods_by_name():
-    name = build_result_layer_name(periods=["Viking period", "Crusade period"])
-    assert name == "AADA: Viking period, Crusade period"
+def test_layer_name_single_period_shown_by_name():
+    name = build_result_layer_name(periods=["Viking period"])
+    assert name == "AADA: Viking period"
 
 
-def test_layer_name_collapses_many_periods_to_count():
-    many_periods = ["m1", "m2", "m3", "n1", "n2"]
-    name = build_result_layer_name(periods=many_periods)
-    assert name == "AADA: 5 periods"
+def test_layer_name_multiple_periods_same_era_shows_era_name():
+    name = build_result_layer_name(periods=["m1", "m2"])
+    assert name == "AADA: Stone Age"
+
+
+def test_layer_name_many_periods_same_era_still_shows_era_name_only():
+    many_stone_age_periods = ["m1", "m2", "m3", "n1", "n2"]
+    name = build_result_layer_name(periods=many_stone_age_periods)
+    assert name == "AADA: Stone Age"
+
+
+def test_layer_name_multiple_periods_two_eras_lists_both_chronologically():
+    # Input order deliberately reversed (Iron Age first, Stone Age
+    # second) to confirm output follows ERA_ORDER, not input order.
+    name = build_result_layer_name(periods=["Viking period", "m1"])
+    assert name == "AADA: Stone Age, Iron Age"
+
+
+def test_layer_name_multiple_periods_three_eras_lists_all_three():
+    name = build_result_layer_name(periods=["m1", "p1", "Viking period"])
+    assert name == "AADA: Stone Age, Bronze Age, Iron Age"
 
 
 def test_layer_name_includes_area_marker():

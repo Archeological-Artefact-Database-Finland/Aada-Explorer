@@ -47,7 +47,7 @@ import zipfile
 # CONFIG -- edit these if your layout differs
 # ---------------------------------------------------------------------------
 
-REPO_ROOT = os.path.expanduser("~/Documents/GitHub/Aada-Explorer")
+REPO_ROOT = os.path.expanduser("~/Documents/docker_tests/Aada-Explorer")
 QGIS_PLUGIN_SOURCE_DIR = os.path.join(REPO_ROOT, "qgis_plugin")
 CORE_PACKAGE_SOURCE_DIR = os.path.join(REPO_ROOT, "aada_explorer")
 

@@ -12,7 +12,7 @@ Run with: pytest tests/qgis_plugin/test_timeline_widget.py -v
 """
 
 import pytest
-from PyQt5.QtCore import QPoint
+from qgis.PyQt.QtCore import QPoint
 
 from qgis_plugin.timeline_widget import (
     PeriodTimelineWidget,
@@ -161,7 +161,7 @@ def test_zero_radius_marker_still_has_click_tolerance(timeline):
     timeline.set_density({"Viking period": 0})
     marker_x = timeline._marker_x(0)
     marker_y = timeline._baseline_y()
-    from PyQt5.QtCore import QPoint as QP
+    from qgis.PyQt.QtCore import QPoint as QP
     found = timeline._marker_at_pos(QP(marker_x, marker_y))
     assert found == "Viking period"
 
