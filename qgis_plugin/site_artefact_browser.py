@@ -283,6 +283,7 @@ class SiteArtefactListDialog(QDialog):
         carousel = PhotoCarouselDialog(
             photo_refs, artefact_info=artefact,
             attribution=getattr(self.photo_manifest, "attribution", ""), parent=self)
+        carousel.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         carousel.exec()
 
     # ------------------------------------------------------------------

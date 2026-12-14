@@ -46,12 +46,7 @@ MAX_DISPLAY_HEIGHT = 640
 DETAIL_FIELDS = [
     "Phase", "Sub-period", "Municipality", "Site name",
     "Collection", "Main number", "Subnumber",
-    "Ajoitusperuste",
-    "Stone art (Finnish)",
-    "Decoration elements (Finnish)",
-    "Other context",
-    "Cairn",
-    "Hoard",
+    "Category", "Type", "Subtype", "photo_id",
 ]
 BOOLEAN_DETAIL_FIELDS = {"Other context", "Cairn", "Hoard"}
 DETAILS_PANEL_WIDTH = 300
@@ -274,3 +269,15 @@ class PhotoCarouselDialog(QDialog):
     def done(self, result):
         self._abort_pending()                    # closing cancels a download in progress
         super().done(result)
+
+    def keyPressEvent(self, event):
+        key, mods = event.key(), event.modifiers()
+        if key == Qt.Key.Key_Left:
+            self._show_previous()
+        elif key == Qt.Key.Key_Right:
+            self._show_next()
+        elif key == Qt.Key.Key_Escape or (
+                key == Qt.Key.Key_W and mods & Qt.KeyboardModifier.ControlModifier):
+            self.reject()                      # Ctrl+W on Windows/Linux, Cmd+W on Mac
+        else:
+            super().keyPressEvent(event)

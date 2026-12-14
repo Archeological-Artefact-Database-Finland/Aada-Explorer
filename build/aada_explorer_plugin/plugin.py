@@ -10,8 +10,13 @@ timeline are wired in during Phases 4.2-4.3.
 
 import os
 
-from qgis.PyQt.QtWidgets import QAction
 from qgis.PyQt.QtGui import QIcon
+
+try:
+    from qgis.PyQt.QtGui import QAction        # Qt6 / QGIS 4
+except ImportError:
+    from qgis.PyQt.QtWidgets import QAction    # Qt5 / QGIS 3
+
 from qgis.core import Qgis
 
 
