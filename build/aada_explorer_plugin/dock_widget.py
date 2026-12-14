@@ -4,205 +4,221 @@ qgis_plugin.dock_widget
 
 The AADA Explorer dock widget.
 
-Search (free-text box scoped to checkbox-selected fields, tip label,
-Search button placed below "Clear all filters"), category selector,
-temporal timeline with era shortcut buttons, on-demand map layer
-fetching, "Clear all filters", and photo browsing are as in prior
-revisions -- see each section's own comments.
+LAYOUT
+-------
+A sticky header (data status, ⓘ overview help, "Clear all") sits OUTSIDE
+the scroll area, so it stays visible however far the panel is scrolled.
+Below it, four QgsCollapsibleGroupBox sections, all expanded by default
+(QGIS remembers each user's collapsed/expanded choice between sessions):
 
-AREA FILTER AS A DROPDOWN (this version)
---------------------------------------------
-The three separate buttons ("Use selected area", "Use current map
-view", "Clear area filter") are replaced by ONE QComboBox
-(area_action_selector) acting as an ACTION PICKER, not a persistent
-state display: selecting an item immediately performs that action,
-wired via QComboBox.activated[str] rather than currentIndexChanged/
-currentTextChanged specifically because `activated` fires on every user
-selection -- including re-selecting the item that's already current --
-so re-picking "Use selected area" after changing your polygon selection
-on the canvas correctly re-runs the lookup.
+  Search         text box (Enter or the magnifier runs it, ✕ clears and
+                 re-runs) + checkable dropdown of searched fields + ⓘ syntax
+  Filters        category, area (QGIS-style tool buttons), period timeline
+                 (one row per era, fits the panel width; era names clickable)
+  Results        live preview (double-click = details/photos),
+                 "Add results to map"
+  Browse a site  site artefact table + ⓘ how-to
 
-If an action fails (no active layer, wrong CRS, no selection, etc.),
-the dropdown is snapped back to "Clear area filter" so it never
-visually claims an area filter is active that isn't. KNOWN
-SIMPLIFICATION: if a DIFFERENT area filter was already successfully
-applied before a new, failing attempt, that previous filter remains
-technically active (self.selected_area is untouched by a failed
-attempt) even though the dropdown now displays "Clear area filter" --
-the area_status_label text is authoritative over the dropdown's
-display in that edge case.
+Category/area/period changes re-run the query immediately. Text search
+runs only on Enter / magnifier / ✕, so half-typed text never triggers a
+search over the whole dataset.
 
-_on_use_selected_area() / _on_use_map_view() now return True/False
-(success/failure) specifically so _on_area_action_selected() can react
-correctly; their internal logic/messages are otherwise unchanged.
+Widgets come from qgis.gui (QgsCollapsibleGroupBox, QgsCheckableComboBox,
+QgsFilterLineEdit) and icons from the running QGIS theme, so the panel
+matches QGIS 3.30+ and 4.x, including dark themes, with no bundled icons.
 
-CATEGORY DROPDOWN: CLICK-ONLY SELECTION
--------------------------------------------
-category_selector is a NoWheelComboBox (defined below), not a plain
-QComboBox. A stock QComboBox changes its selected value on a mouse
-wheel scroll even when the user is just scrolling the surrounding
-panel and the cursor happens to be sitting over the dropdown -- easy
-to trigger by accident on a content-heavy panel like this one, and it
-silently changes the active category filter with no confirmation.
-NoWheelComboBox ignores wheel events entirely (event.ignore(), not
-accept()), so the scroll passes through to the outer QScrollArea
-instead of changing the dropdown; the category can still be changed
-normally by clicking it open, exactly as before. The same class would
-work for area_action_selector too if the same accidental-scroll
-problem ever shows up there.
+AREA FILTER
+------------
+Three checkable tool buttons in an exclusive group: current map view,
+selected polygon features, no area filter. The checked button always
+shows the filter actually in effect: if an action fails, the previously
+active button is re-checked (its filter stays active, and the status text
+says so). Clicking an already-checked button re-runs it, e.g. after
+changing the polygon selection. Selected polygons in ANY CRS are
+transformed to the working CRS.
 
-SMALLER WINDOW SUPPORT
---------------------------
-The whole panel is wrapped in an outer, resizable QScrollArea (see
-__init__'s end) rather than set as the dock's widget directly -- the
-standard Qt pattern for letting a content-heavy panel be resized
-smaller than its natural stacked-content size, with a scrollbar picking
-up whatever doesn't fit. This was not tested against QGIS's live
-docking system by the author of this code and is a best-effort fix,
-not a verified one.
-
-DARK MODE BUTTON TEXT
--------------------------
-A stylesheet rule (`QPushButton { color: palette(button-text); }`) is
-applied at the panel-root level so button text follows the active Qt
-palette's ButtonText role, rather than staying pinned to black (as
-observed under QGIS's dark theme, while QLabel text correctly followed
-the theme already). Era buttons additionally get a smaller
-font-size/padding stylesheet (declutter request) -- this coexists fine
-with the palette-color rule since they target different CSS properties.
+DROPDOWNS IGNORE THE MOUSE WHEEL
+-----------------------------------
+Category and search-field dropdowns ignore wheel events, so scrolling the
+panel over them scrolls the panel instead of silently changing a filter.
 
 DATA SOURCE RESOLUTION
 -------------------------
-Prefers a bundled data/master_data.csv, building/caching the runtime
-GeoPackage via aada_explorer.runtime_cache, cached under QGIS's profile
-settings directory. Falls back to DEV_FALLBACK_GPKG_PATH for dev
-checkouts. The photo manifest (data/photo_manifest.json) has no such
-fallback -- photo browsing is simply unavailable if it isn't bundled.
+Prefers a bundled data/master_data.csv (runtime GeoPackage cached under
+the QGIS profile), falls back to DEV_FALLBACK_GPKG_PATH. Photo browsing
+needs data/photo_manifest.json; without it, artefact details still work.
 
-PHOTO BROWSING: MULTI-FEATURE SELECTION
---------------------------------------------
-_on_view_photos_clicked() no longer requires exactly one selected
-feature. Dense sites routinely have many artefact points stacked on
-(near-)identical coordinates, so a rubber-band or shift-click selection
-picking up several points at once is the normal case, not a mistake.
-The requirement is now that every selected feature shares the SAME
-Site id -- the browser opens for that one site regardless of how many
-of its points were selected. Selecting features that span more than
-one site is still rejected (there'd be no single site to open), with a
-message naming the sites involved so the user can narrow the selection.
-
-The site browser also no longer requires photos to be useful: it lists
-every artefact at the site (see _get_site_artefacts()), not only ones
-with a photo in the manifest, and each artefact carries the extended
-detail columns from photo_carousel.DETAIL_FIELDS (Ajoitusperuste,
-Finnish-language typology/decoration notes, Iron Age site-context
-flags) that PhotoCarouselDialog now shows in a table next to the photo
--- or next to a "no photo available" placeholder, for artefacts that
-don't have one. This means the button (self.view_photos_button, "View
-site artefacts") is enabled whenever a dataset is loaded, independent
-of whether a photo manifest is bundled at all.
-
-Each artefact dict also carries a derived "Sub-period" field (see
-_derive_sub_period_label()) -- which PERIOD_ORDER column(s), if any,
-are flagged true for that row, or the same Phase-based fallback label
-aada_explorer.temporal.get_period_density() uses for rows with no flag
-set. site_artefact_browser.py's table shows this as its own column.
+PHOTO / SITE BROWSING
+------------------------
+Double-clicking a results row opens PhotoCarouselDialog. "View artefacts
+for selected site" accepts one or more selected points as long as they
+share one Site id, and lists EVERY artefact at that site. Dialogs are
+deleted on close (WA_DeleteOnClose), so browsing hundreds of finds does
+not accumulate hidden dialogs and photos in memory.
 """
 
 import os
+from html import escape as _html_escape
 
+from qgis.PyQt.QtCore import QFile, Qt
+from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import (
-    QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QLineEdit, QComboBox, QListWidget, QPushButton, QScrollArea,
-    QCheckBox,
+    QButtonGroup, QComboBox, QDockWidget, QFormLayout, QFrame, QHBoxLayout,
+    QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea, QSizePolicy,
+    QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
-from qgis.PyQt.QtCore import Qt
-from qgis.core import Qgis, QgsProject
+from qgis.core import Qgis, QgsApplication, QgsProject
+from qgis.gui import QgsCheckableComboBox, QgsCollapsibleGroupBox, QgsFilterLineEdit
 
 from .timeline_widget import PeriodTimelineWidget
 from .photo_carousel import PhotoCarouselDialog, DETAIL_FIELDS
 from .site_artefact_browser import SiteArtefactListDialog
 
-from qgis.PyQt.QtWidgets import QDialog, QLineEdit as _QLineEdit, QFormLayout, QDialogButtonBox
+
+# --- Help texts (shown behind ⓘ buttons) -----------------------------------
+OVERVIEW_HELP_TEXT = (
+    "Search, Category, Area and Period combine: a find must match all of them.\n"
+    "Search runs when you press Enter or click the magnifier; the other filters "
+    "apply immediately.\n"
+    "Period: marker size shows how many finds match your other filters. Click a "
+    "marker to filter by it, Shift+click to select a range, click an era name "
+    "(Stone / Bronze / Iron) to select the whole era.\n"
+    "Results: double-click a row to see its details and photos. 'Add results to "
+    "map' creates a new point layer.\n"
+    "Click a section title to collapse or expand it."
+)
+
+SEARCH_HELP_TEXT = (
+    "Search matches partial text, case-insensitively by default (e.g. 'Axe' "
+    "matches 'axe'). Combine terms with AND / OR, use parentheses to group them "
+    "(e.g. 'axe AND (bronze OR iron)'), \"quote text\" for an exact "
+    "case-sensitive match, and * as a wildcard (e.g. 'kirv*es').\n"
+    "A museum number like 'KM 6746_3' or just '6746' searches Collection / Main "
+    "number / Subnumber directly, whichever fields are selected."
+)
 
 VIEW_ARTEFACTS_HELP_TEXT = (
     "To browse every artefact found at one site:\n"
-    "1. Click 'Fetch results to map layer' so the finds are on the map.\n"
+    "1. Click 'Add results to map' so the finds are on the map.\n"
     "2. Click that layer in the Layers panel to make it the active layer.\n"
-    "3. With a QGIS selection tool, select one or more points at the site "
-    "you are interested in. Any point at the site works, and selecting "
-    "several points from the same site is fine.\n"
+    "3. With a QGIS selection tool, select one or more points at the site. "
+    "Selecting several points from the same site is fine.\n"
     "4. Click 'View artefacts for selected site'.\n\n"
-    "A table lists every artefact recorded at that site, not only the ones "
-    "that matched your search. Click a column header to sort, type in the "
-    "filter box to narrow the rows, double-click a row to see its details "
-    "and photos, and use 'Export to CSV' to save the rows currently shown."
+    "The table lists every artefact recorded at that site, not only those that "
+    "matched your search. Click a column header to sort, type in the filter box "
+    "to narrow the rows, double-click a row to see its details and photos, and "
+    "use 'Export to CSV' to save the rows currently shown."
 )
-
 
 # --- Config: dataset resolution -------------------------------------------
 PLUGIN_DIR = os.path.dirname(__file__)
 BUNDLED_CSV_PATH = os.path.join(PLUGIN_DIR, "data", "master_data.csv")
 BUNDLED_PHOTO_MANIFEST_PATH = os.path.join(PLUGIN_DIR, "data", "photo_manifest.json")
-
 DEV_FALLBACK_GPKG_PATH = os.path.expanduser("~/Documents/gisaada/data/aada_runtime.gpkg")
-
 GPKG_LAYER_NAME = "aada_master"
 
 ALL_CATEGORIES_LABEL = "All categories"
-
 PREVIEW_COLUMNS = ["Site id", "Site name", "Category", "Type", "Municipality"]
+PREVIEW_LIMIT = 200
 
-SEARCH_TIP_TEXT = (
-    "Search matches partial text, case-insensitively by default (e.g. "
-    "'Axe' matches 'axe'). Combine terms with AND / OR, use parentheses "
-    "to group them (e.g. 'axe AND (bronze OR iron)'), \"quote text\" for "
-    "an exact case-sensitive match, and * as a wildcard for any text "
-    "(e.g. 'kirv*es'). A museum number like 'KM 6746_3' or just '6746' "
-    "searches Collection/Main number/Subnumber directly, regardless of "
-    "which fields are checked below."
+# Short labels drawn under timeline markers (full names stay in tooltips).
+PERIOD_SHORT_LABELS = {
+    "Mon1": "M1", "Mon2": "M2", "Mon3": "M3", "Mon4": "M4", "Mon5": "M5", "Mon6": "M6",
+    "Preroman IA": "PRIA", "Early Roman IA": "ERIA", "Late Roman IA": "LRIA",
+    "Migration period": "Mig", "Merovingian period": "Mer", "Viking period": "Vik",
+    "Crusade period": "Cru", "1100-1300": "1100", "1400-1500": "1400",
+}
+
+# --- Area filter buttons: (mode, icon candidates, fallback text, tooltip) ---
+AREA_NONE, AREA_VIEW, AREA_SELECTED = "none", "view", "selected"
+AREA_BUTTONS = [
+    (AREA_VIEW, ("/mActionZoomFullExtent.svg", "/mActionPan.svg"), "View",
+     "Filter to the current map view"),
+    (AREA_SELECTED, ("/mActionSelectPolygon.svg", "/mActionSelectRectangle.svg"), "Selected",
+     "Filter to the selected polygon feature(s) of the active layer (any CRS)"),
+    (AREA_NONE, ("/mActionDeselectAll.svg", "/mActionDeselectActiveLayer.svg"), "None",
+     "No area filter"),
+]
+
+BUTTON_TEXT_FOLLOWS_PALETTE_STYLESHEET = (
+    "QPushButton, QToolButton { color: palette(button-text); }"
 )
-
-# --- Area filter dropdown options (see module docstring) -------------------
-AREA_ACTION_CLEAR = "Clear area filter"
-AREA_ACTION_USE_SELECTED = "Use selected area"
-AREA_ACTION_USE_MAP_VIEW = "Use current map view"
-AREA_ACTION_OPTIONS = [AREA_ACTION_CLEAR, AREA_ACTION_USE_SELECTED, AREA_ACTION_USE_MAP_VIEW]
-
-BUTTON_TEXT_FOLLOWS_PALETTE_STYLESHEET = "QPushButton { color: palette(button-text); }"
-
-# --- Outer resizable-panel minimum size (see module docstring) -------------
-PANEL_MIN_WIDTH = 220
+PANEL_MIN_WIDTH = 240
 PANEL_MIN_HEIGHT = 200
 
 
-class NoWheelComboBox(QComboBox):
-    """
-    A QComboBox that ignores mouse wheel events -- see module
-    docstring's "CATEGORY DROPDOWN: CLICK-ONLY SELECTION". Calling
-    event.ignore() (rather than just not overriding wheelEvent, which
-    would accept()) lets the event bubble up to the parent widget, so
-    scrolling over this dropdown scrolls the enclosing QScrollArea
-    instead of doing nothing at all or changing the selection.
-    """
+# ---------------------------------------------------------------------------
+# Small widget helpers
+# ---------------------------------------------------------------------------
 
+class _NoWheelMixin:
+    """Ignore wheel events so they scroll the panel, not the dropdown."""
     def wheelEvent(self, event):
         event.ignore()
 
 
+class NoWheelComboBox(_NoWheelMixin, QComboBox):
+    pass
+
+
+class NoWheelCheckableComboBox(_NoWheelMixin, QgsCheckableComboBox):
+    pass
+
+
+def _theme_icon(*names) -> QIcon:
+    """First icon from the running QGIS theme that exists; QIcon() if none do
+    (icon names differ slightly between QGIS versions)."""
+    for name in names:
+        if QFile.exists(QgsApplication.iconPath(name)):
+            return QgsApplication.getThemeIcon(name)
+    return QIcon()
+
+
+def _help_button(text: str) -> QToolButton:
+    """ⓘ button: shows `text` on hover AND on click (tooltips are fiddly on
+    touchpads). Wrapped in <p> so Qt word-wraps it."""
+    html = "<p>" + _html_escape(text).replace("\n", "<br>") + "</p>"
+    button = QToolButton()
+    icon = _theme_icon("/mActionHelpContents.svg", "/mActionHelpAbout.svg")
+    if icon.isNull():
+        button.setText("ⓘ")
+    else:
+        button.setIcon(icon)
+    button.setAutoRaise(True)
+    button.setToolTip(html)
+    button.clicked.connect(lambda checked=False: QToolTip.showText(
+        button.mapToGlobal(button.rect().bottomLeft()), html, button))
+    return button
+
+
+def _section(title: str, object_name: str):
+    """Collapsible section whose expanded/collapsed state QGIS remembers."""
+    box = QgsCollapsibleGroupBox(title)
+    box.setObjectName(object_name)
+    box.setSettingGroup("aada_explorer")
+    box.setSaveCollapsedState(True)
+    layout = QVBoxLayout()
+    box.setLayout(layout)
+    return box, layout
+
+
+def _compact_combo(combo):
+    """Don't let long item text widen the whole dock."""
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(10)
+    return combo
+
+
+# ---------------------------------------------------------------------------
+# Row -> artefact dict helpers (unchanged)
+# ---------------------------------------------------------------------------
+
 def _is_flag_true(value) -> bool:
-    """
-    NaN/None-safe, format-tolerant boolean check for a period-flag
-    column -- values can arrive as an actual bool, a numeric 1/0, or a
-    string like "TRUE"/"x" depending on how far upstream they've been
-    coerced by schema.py. `bool(value)` alone is NOT safe here: a NaN
-    float is truthy in Python, so a missing/unset flag would otherwise
-    be misread as present.
-    """
+    """NaN/None-safe, format-tolerant boolean check for a period-flag column."""
     if value is None:
         return False
     try:
-        if value != value:  # NaN != NaN
+        if value != value:  # NaN
             return False
     except Exception:
         pass
@@ -210,40 +226,20 @@ def _is_flag_true(value) -> bool:
         return value
     if isinstance(value, (int, float)):
         return bool(value)
-    text = str(value).strip().lower()
-    return text in ("true", "1", "1.0", "yes", "x")
+    return str(value).strip().lower() in ("true", "1", "1.0", "yes", "x")
 
 
 def _derive_sub_period_label(row) -> str:
-    """
-    Work out which sub-period (one of aada_explorer.temporal.PERIOD_ORDER,
-    e.g. "Viking period" or "n2") a find belongs to -- the Phase column
-    alone only says Stone/Bronze/Iron Age, not which sub-period within
-    it, and that finer dating isn't otherwise surfaced anywhere in the
-    site artefact table.
-
-    A row can have more than one period flag set at once -- the schema
-    doesn't enforce exclusivity (see aada_explorer.temporal's own
-    module docstring) -- so every flagged period is listed,
-    comma-separated, rather than picking one arbitrarily.
-
-    Falls back to the same "{Phase label} — {Ajoitusperuste}" /
-    "{Phase label} (unspecified)" convention
-    aada_explorer.temporal.get_period_density() uses for rows with no
-    period flag set at all, so a row's label here matches the bucket
-    it would land in on the timeline widget -- same data, same naming,
-    just read per-row instead of aggregated.
-    """
+    """Every flagged PERIOD_ORDER period (with its date range), or the same
+    Phase/Ajoitusperuste fallback get_period_density() uses."""
     from aada_explorer.temporal import PERIOD_ORDER, PHASE_LABELS, PERIOD_TIMES
 
     flagged = [period for period in PERIOD_ORDER if _is_flag_true(row.get(period))]
-
     if flagged:
         return ", ".join(PERIOD_TIMES.get(period, period) for period in flagged)
 
     phase_code = row.get("Phase")
     phase_label = PHASE_LABELS.get(phase_code, phase_code or "Unknown phase")
-
     ajoitusperuste = row.get("Ajoitusperuste")
     if ajoitusperuste is not None:
         text = str(ajoitusperuste).strip()
@@ -258,14 +254,9 @@ def _row_to_artefact_dict(row):
     if photo_id.lower() == "nan":
         photo_id = ""
 
-    # DETAIL_FIELDS first, so the explicit/derived keys below always
-    # win. DETAIL_FIELDS contains "Sub-period", which is NOT a real
-    # column: copying it afterwards would overwrite the derived label
-    # with row.get("Sub-period") == None.
-    artefact = {}
-    for field_name in DETAIL_FIELDS:
-        artefact[field_name] = row.get(field_name)
-
+    # DETAIL_FIELDS first, so the explicit/derived keys below always win
+    # ("Sub-period" is derived, not a real column).
+    artefact = {field_name: row.get(field_name) for field_name in DETAIL_FIELDS}
     artefact.update({
         "Site name": row.get("Site name"),
         "Phase": row.get("Phase"),
@@ -278,6 +269,10 @@ def _row_to_artefact_dict(row):
     return artefact
 
 
+# ---------------------------------------------------------------------------
+# Dock widget
+# ---------------------------------------------------------------------------
+
 class AadaExplorerDockWidget(QDockWidget):
 
     def __init__(self, parent=None):
@@ -287,187 +282,193 @@ class AadaExplorerDockWidget(QDockWidget):
         self.provider = None
         self.category_options = [ALL_CATEGORIES_LABEL]
         self.selected_periods = []
-        self.selected_area = None         # shapely Polygon/MultiPolygon, or None
-        self.current_display_fields = []  # kept in sync with category selection
-        self.current_result = None        # last computed query result (for the fetch button)
-        self.photo_manifest = {}          # {base_photo_id: [PhotoReference, ...]}
-        self.search_field_checkboxes = {} # {field_name: QCheckBox}
-        self._results_list_artefacts = []  # artefact dict per results_list row, kept in sync by _update_results_preview
+        self.selected_area = None          # shapely Polygon/MultiPolygon, or None
+        self._area_mode = AREA_NONE
+        self.current_display_fields = []
+        self.current_result = None
+        self.photo_manifest = {}
+        self._results_list_artefacts = []
 
         self._load_provider()
         self._load_photo_manifest()
 
-        content = QWidget()
-        self.content = content  # kept for introspection/testing (e.g. stylesheet checks)
-        layout = QVBoxLayout()
+        from aada_explorer.query import SEARCHABLE_FIELD_OPTIONS, DEFAULT_SEARCH_FIELDS
+        from aada_explorer.temporal import ERA_ORDER, PERIOD_TIMES, get_periods_for_era
 
-        # --- Status line (data source state) ---
-        self.status_label = QLabel()
-        self.status_label.setWordWrap(True)
-        layout.addWidget(self.status_label)
+        # ================= Sticky header (outside the scroll area) =========
+        self.status_label = QLabel(self._status_short)
+        self.status_label.setToolTip(self._status_text)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
-        # --- Search (box + tip stay near the top; button moves below
-        # "Clear all filters" -- see module docstring) ---
-        layout.addWidget(QLabel("Search:"))
+        self.clear_all_button = QPushButton("Clear all")
+        self.clear_all_button.setToolTip("Reset search, category, area and period filters")
 
-        self.search_tip_label = QLabel(SEARCH_TIP_TEXT)
-        self.search_tip_label.setWordWrap(True)
-        layout.addWidget(self.search_tip_label)
+        header = QHBoxLayout()
+        header.addWidget(self.status_label, 1)
+        header.addWidget(_help_button(OVERVIEW_HELP_TEXT))
+        header.addWidget(self.clear_all_button)
 
-        self.search_box = QLineEdit()
-        self.search_box.setPlaceholderText("e.g. kirves, comb ware, riihi ...")
-        layout.addWidget(self.search_box)
+        # ================= Search ==========================================
+        search_box, search_layout = _section("Search", "aadaSearchSection")
 
-        # Small confirmation shown after a search with text actually
-        # runs, separate from results_count_label (which always
-        # reflects the full combined search/category/period/area
-        # state) -- this one exists specifically so a person typing a
-        # word and pressing Search/Enter gets an immediate "yes, that
-        # ran, here's how many matched" signal. Cleared (not shown)
-        # when the search box is empty, so it doesn't clutter plain
-        # category/period/area browsing. Kept in sync from run_query()
-        # via _update_search_feedback(), so it updates on every trigger
-        # (button, Enter, checkbox toggle, or another filter changing
-        # while search text is still present) rather than only once.
+        self.search_box = QgsFilterLineEdit()
+        self.search_box.setShowClearButton(True)
+        self.search_box.setPlaceholderText("Type and press Enter, e.g. kirves, comb ware, KM 6746")
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.search_box, 1)
+        search_icon = _theme_icon("/search.svg", "/mActionFilter2.svg")
+        if search_icon.isNull():
+            search_trigger = QToolButton()
+            search_trigger.setText("Search")
+            search_trigger.clicked.connect(self._on_search_or_category_changed)
+            search_row.addWidget(search_trigger)
+        else:
+            search_action = self.search_box.addAction(
+                search_icon, QLineEdit.ActionPosition.TrailingPosition)
+            search_action.setToolTip("Search")
+            search_action.triggered.connect(self._on_search_or_category_changed)
+        search_layout.addLayout(search_row)
+
         self.search_feedback_label = QLabel("")
         self.search_feedback_label.setWordWrap(True)
-        layout.addWidget(self.search_feedback_label)
+        search_layout.addWidget(self.search_feedback_label)
 
-        layout.addWidget(QLabel("Search fields:"))
-        from aada_explorer.query import SEARCHABLE_FIELD_OPTIONS, DEFAULT_SEARCH_FIELDS
-        for field in SEARCHABLE_FIELD_OPTIONS:
-            checkbox = QCheckBox(field)
-            checkbox.setChecked(field in DEFAULT_SEARCH_FIELDS)
-            layout.addWidget(checkbox)
-            self.search_field_checkboxes[field] = checkbox
+        fields_row = QHBoxLayout()
+        fields_row.addWidget(QLabel("Fields:"))
+        self.search_fields_combo = _compact_combo(NoWheelCheckableComboBox())
+        self.search_fields_combo.addItems(SEARCHABLE_FIELD_OPTIONS)
+        self.search_fields_combo.setCheckedItems(list(DEFAULT_SEARCH_FIELDS))
+        self.search_fields_combo.setDefaultText("No fields selected")
+        self.search_fields_combo.setToolTip("Columns searched for plain-text terms")
+        fields_row.addWidget(self.search_fields_combo, 1)
+        fields_row.addWidget(_help_button(SEARCH_HELP_TEXT))
+        search_layout.addLayout(fields_row)
 
-        # --- Category selector (click-only -- see NoWheelComboBox) ---
-        layout.addWidget(QLabel("Category:"))
-        self.category_selector = NoWheelComboBox()
+        # ================= Filters =========================================
+        filters_box, filters_layout = _section("Filters", "aadaFiltersSection")
+        form = QFormLayout()
+
+        self.category_selector = _compact_combo(NoWheelComboBox())
         self.category_selector.addItems(self.category_options)
-        layout.addWidget(self.category_selector)
+        form.addRow("Category", self.category_selector)
 
-        # --- Temporal timeline ---
-        layout.addWidget(QLabel(
-            "Time period (marker size reflects your current search/category/area "
-            "filters; click markers to filter further, click again to clear):"
-        ))
-        from aada_explorer.temporal import PERIOD_ORDER, ERA_ORDER
-        self.timeline = PeriodTimelineWidget(PERIOD_ORDER)
+        area_row = QHBoxLayout()
+        self.area_button_group = QButtonGroup(self)
+        self.area_button_group.setExclusive(True)
+        self.area_buttons = {}
+        for mode, icon_names, fallback_text, tooltip in AREA_BUTTONS:
+            button = QToolButton()
+            icon = _theme_icon(*icon_names)
+            if icon.isNull():
+                button.setText(fallback_text)
+            else:
+                button.setIcon(icon)
+            button.setToolTip(tooltip)
+            button.setCheckable(True)
+            button.setAutoRaise(True)
+            button.clicked.connect(lambda checked=False, m=mode: self._on_area_button_clicked(m))
+            self.area_button_group.addButton(button)
+            self.area_buttons[mode] = button
+            area_row.addWidget(button)
+        self.area_buttons[AREA_NONE].setChecked(True)
+        area_row.addStretch()
+        form.addRow("Area", area_row)
 
-        timeline_scroll = QScrollArea()
-        timeline_scroll.setWidget(self.timeline)
-        timeline_scroll.setWidgetResizable(False)
-        timeline_scroll.setFixedHeight(90)
-        layout.addWidget(timeline_scroll)
-
-        # --- Era shortcut buttons (made smaller -- declutter request) ---
-        era_row = QHBoxLayout()
-        self.era_buttons = {}
-        for era_name in ERA_ORDER:
-            button = QPushButton(era_name)
-            button.clicked.connect(lambda checked=False, e=era_name: self._on_era_button_clicked(e))
-            era_row.addWidget(button)
-            self.era_buttons[era_name] = button
-        layout.addLayout(era_row)
-
-        self.clear_timeline_button = QPushButton("Clear period selection")
-        layout.addWidget(self.clear_timeline_button)
-
-        # --- Area filter: single dropdown replacing the old 3 buttons ---
-        layout.addWidget(QLabel("Area filter:"))
-        self.area_action_selector = QComboBox()
-        self.area_action_selector.addItems(AREA_ACTION_OPTIONS)
-        layout.addWidget(self.area_action_selector)
-
-        self.area_status_label = QLabel("No area filter applied.")
+        self.area_status_label = QLabel("No area filter.")
         self.area_status_label.setWordWrap(True)
-        layout.addWidget(self.area_status_label)
+        form.addRow(self.area_status_label)
+        filters_layout.addLayout(form)
 
-        # --- Clear all filters ---
-        self.clear_all_button = QPushButton("Clear all filters")
-        layout.addWidget(self.clear_all_button)
+        filters_layout.addWidget(QLabel("Period (marker size = matching finds):"))
+        self.timeline = PeriodTimelineWidget(
+            [(era, get_periods_for_era(era)) for era in ERA_ORDER],
+            short_labels=PERIOD_SHORT_LABELS, descriptions=PERIOD_TIMES)
+        filters_layout.addWidget(self.timeline)
 
-        # --- Search button (deliberately placed here -- see module docstring) ---
-        self.search_button = QPushButton("Search")
-        layout.addWidget(self.search_button)
+        clear_period_row = QHBoxLayout()
+        clear_period_row.addStretch()
+        self.clear_timeline_button = QToolButton()
+        self.clear_timeline_button.setText("Clear periods")
+        self.clear_timeline_button.setAutoRaise(True)
+        clear_period_row.addWidget(self.clear_timeline_button)
+        filters_layout.addLayout(clear_period_row)
 
-        # --- Results count / empty-state messaging ---
-        self.results_count_label = QLabel("Results: -")
-        layout.addWidget(self.results_count_label)
+        # ================= Results =========================================
+        self.results_box, results_layout = _section("Results", "aadaResultsSection")
 
-        # --- Results preview (lightweight, in-panel, always live) ---
+        self.results_count_label = QLabel("")
+        self.results_count_label.setWordWrap(True)
+        results_layout.addWidget(self.results_count_label)
+
         self.results_list = QListWidget()
-        layout.addWidget(self.results_list)
+        self.results_list.setMinimumHeight(160)
+        self.results_list.setToolTip("Double-click a row (or select it and press Enter) "
+                                     "to see its details and photos.")
+        results_layout.addWidget(self.results_list)
 
-        # --- Fetch-to-map-layer button ---
-        fetch_row = QHBoxLayout()
-        self.fetch_button = QPushButton("Fetch results to map layer")
+        self.fetch_button = QPushButton("Add results to map")
+        results_layout.addWidget(self.fetch_button)
         self.fetch_status_label = QLabel("")
-        fetch_row.addWidget(self.fetch_button)
-        fetch_row.addWidget(self.fetch_status_label)
-        layout.addLayout(fetch_row)
+        self.fetch_status_label.setWordWrap(True)
+        results_layout.addWidget(self.fetch_status_label)
 
-        self.view_photos_help_label = QLabel(VIEW_ARTEFACTS_HELP_TEXT)
-        self.view_photos_help_label.setWordWrap(True)
-        layout.addWidget(self.view_photos_help_label)
-
-        view_photos_row = QHBoxLayout()
+        # ================= Browse a site ===================================
+        browse_box, browse_layout = _section("Browse a site", "aadaBrowseSection")
+        browse_row = QHBoxLayout()
         self.view_photos_button = QPushButton("View artefacts for selected site")
-        view_photos_row.addWidget(self.view_photos_button)
-        layout.addLayout(view_photos_row)
+        browse_row.addWidget(self.view_photos_button, 1)
+        browse_row.addWidget(_help_button(VIEW_ARTEFACTS_HELP_TEXT))
+        browse_layout.addLayout(browse_row)
 
         self.photos_status_label = QLabel(self._photo_status_text)
         self.photos_status_label.setWordWrap(True)
-        layout.addWidget(self.photos_status_label)
+        browse_layout.addWidget(self.photos_status_label)
 
-        # The site browser now works for every artefact, with or
-        # without a photo -- see module docstring's "PHOTO BROWSING:
-        # MULTI-FEATURE SELECTION". It only needs a loaded dataset, not
-        # a photo manifest.
         data_available = self.provider is not None
         self.view_photos_button.setEnabled(data_available)
-        if not data_available:
-            self.view_photos_button.setToolTip("No dataset loaded.")
-        else:
-            self.view_photos_button.setToolTip(
-                "Select one or more points at a site on the fetched map layer, "
-                "then click to list every artefact found at that site."
-            )
+        self.view_photos_button.setToolTip(
+            "Select one or more points at a site on the added map layer, then click "
+            "to list every artefact found at that site." if data_available
+            else "No dataset loaded.")
 
-        layout.addStretch()
-        content.setLayout(layout)
+        # ================= Assemble: header + scrollable sections ==========
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        for box in (search_box, filters_box, self.results_box, browse_box):
+            content_layout.addWidget(box)
+        content_layout.addStretch()
 
-        # Dark-mode button text fix -- see module docstring.
-        content.setStyleSheet(BUTTON_TEXT_FOLLOWS_PALETTE_STYLESHEET)
-
-        # Wrap the whole panel in a resizable outer scroll area so the
-        # dock can be shrunk below its natural stacked-content size --
-        # see module docstring's "SMALLER WINDOW SUPPORT".
         outer_scroll = QScrollArea()
         outer_scroll.setWidget(content)
         outer_scroll.setWidgetResizable(True)
-        outer_scroll.setMinimumWidth(PANEL_MIN_WIDTH)
+        outer_scroll.setFrameShape(QFrame.Shape.NoFrame)
         outer_scroll.setMinimumHeight(PANEL_MIN_HEIGHT)
 
-        self.setWidget(outer_scroll)
+        root = QWidget()
+        root_layout = QVBoxLayout(root)
+        root_layout.setContentsMargins(4, 4, 4, 0)
+        root_layout.addLayout(header)
+        root_layout.addWidget(outer_scroll, 1)
+        root.setMinimumWidth(PANEL_MIN_WIDTH)
+        root.setStyleSheet(BUTTON_TEXT_FOLLOWS_PALETTE_STYLESHEET)
+        self.content = root   # kept for introspection/testing
+        self.setWidget(root)
 
-        # --- Wiring ---
-        self.search_button.clicked.connect(self._on_search_or_category_changed)
+        # ================= Wiring ==========================================
         self.search_box.returnPressed.connect(self._on_search_or_category_changed)
-        for checkbox in self.search_field_checkboxes.values():
-            checkbox.stateChanged.connect(self._on_search_or_category_changed)
+        self.search_box.cleared.connect(self._on_search_or_category_changed)
+        self.search_fields_combo.checkedItemsChanged.connect(
+            lambda items: self._on_search_or_category_changed())
         self.category_selector.currentTextChanged.connect(self._on_category_changed)
         self.timeline.periodSelectionChanged.connect(self._on_period_selection_changed)
-        self.clear_timeline_button.clicked.connect(self.timeline.clear_selection)
-        self.area_action_selector.textActivated.connect(self._on_area_action_selected)
+        self.clear_timeline_button.clicked.connect(
+            lambda checked=False: self.timeline.clear_selection())
         self.clear_all_button.clicked.connect(self.clear_all_filters)
         self.fetch_button.clicked.connect(self.fetch_to_map_layer)
         self.view_photos_button.clicked.connect(self._on_view_photos_clicked)
         self.results_list.itemActivated.connect(self._on_result_item_activated)
 
-        # Initialise display fields, timeline density, and run an
-        # unfiltered query once, so the panel isn't blank on first open.
+        # Initial display fields, timeline density and an unfiltered query.
         self._on_category_changed(self.category_selector.currentText())
 
     # ------------------------------------------------------------------
@@ -478,11 +479,11 @@ class AadaExplorerDockWidget(QDockWidget):
         from aada_explorer.category_fields import CATEGORY_FIELD_MAP
 
         gpkg_path, status_prefix = self._resolve_runtime_gpkg_path()
-
         if gpkg_path is None:
             self.provider = None
             self.category_options = [ALL_CATEGORIES_LABEL] + sorted(CATEGORY_FIELD_MAP.keys())
             self._status_text = status_prefix
+            self._status_short = "No dataset loaded (hover for details)"
             return
 
         try:
@@ -490,54 +491,45 @@ class AadaExplorerDockWidget(QDockWidget):
             self.provider = LocalCsvProvider(gpkg_path, layer_name=GPKG_LAYER_NAME)
             real_categories = sorted(self.provider.data["Category"].dropna().unique().tolist())
             self.category_options = [ALL_CATEGORIES_LABEL] + real_categories
-            self._status_text = f"{status_prefix}\nLoaded {len(self.provider.data)} rows."
+            n = len(self.provider.data)
+            self._status_text = f"{status_prefix}\nLoaded {n} rows."
+            self._status_short = f"{n} artefacts loaded"
         except Exception as exc:
             self.provider = None
             self.category_options = [ALL_CATEGORIES_LABEL] + sorted(CATEGORY_FIELD_MAP.keys())
             self._status_text = f"Failed to load runtime data:\n{exc}"
+            self._status_short = "Failed to load data (hover for details)"
 
     def _resolve_runtime_gpkg_path(self):
         if os.path.isfile(BUNDLED_CSV_PATH):
             try:
-                from qgis.core import QgsApplication
                 from aada_explorer.runtime_cache import get_or_build_runtime_geopackage
 
-                cache_dir = os.path.join(
-                    QgsApplication.qgisSettingsDirPath(), "aada_explorer_cache"
-                )
+                cache_dir = os.path.join(QgsApplication.qgisSettingsDirPath(), "aada_explorer_cache")
                 gpkg_path = get_or_build_runtime_geopackage(
-                    BUNDLED_CSV_PATH, cache_dir, layer_name=GPKG_LAYER_NAME, on_missing="drop"
-                )
+                    BUNDLED_CSV_PATH, cache_dir, layer_name=GPKG_LAYER_NAME, on_missing="drop")
                 return str(gpkg_path), f"Using bundled dataset (cached at:\n{gpkg_path})"
             except Exception as exc:
                 return None, f"Failed to build runtime data from bundled CSV:\n{exc}"
 
         if os.path.isfile(DEV_FALLBACK_GPKG_PATH):
-            return (
-                DEV_FALLBACK_GPKG_PATH,
-                f"[DEV MODE] No bundled data/master_data.csv found -- using "
-                f"fallback GeoPackage at:\n{DEV_FALLBACK_GPKG_PATH}",
-            )
+            return (DEV_FALLBACK_GPKG_PATH,
+                    f"[DEV MODE] No bundled data/master_data.csv found -- using "
+                    f"fallback GeoPackage at:\n{DEV_FALLBACK_GPKG_PATH}")
 
         return None, (
             "No dataset found.\n\n"
             f"Expected bundled CSV at:\n{BUNDLED_CSV_PATH}\n"
             f"or dev fallback GeoPackage at:\n{DEV_FALLBACK_GPKG_PATH}\n\n"
-            "Run build_plugin_zip.py or build a dev GeoPackage via the "
-            "notebook workflow."
-        )
+            "Run build_plugin_zip.py or build a dev GeoPackage via the notebook workflow.")
 
     def _load_photo_manifest(self):
         from aada_explorer.photos import load_photo_manifest
 
         if not os.path.isfile(BUNDLED_PHOTO_MANIFEST_PATH):
             self.photo_manifest = {}
-            self._photo_status_text = (
-                f"No photo manifest found at:\n{BUNDLED_PHOTO_MANIFEST_PATH}\n"
-                "Photo browsing is unavailable until one is bundled."
-            )
+            self._photo_status_text = "Photos unavailable (no photo index bundled)."
             return
-
         try:
             self.photo_manifest = load_photo_manifest(BUNDLED_PHOTO_MANIFEST_PATH)
             self._photo_status_text = (
@@ -545,29 +537,20 @@ class AadaExplorerDockWidget(QDockWidget):
                 f"({self.photo_manifest.photo_count} photos).")
         except Exception as exc:
             self.photo_manifest = {}
-            self._photo_status_text = f"Failed to load photo manifest:\n{exc}"
+            self._photo_status_text = f"Failed to load photo index:\n{exc}"
 
     # ------------------------------------------------------------------
-    # Search field scoping
+    # Search / category
     # ------------------------------------------------------------------
 
     def _current_search_fields(self):
-        return [field for field, checkbox in self.search_field_checkboxes.items() if checkbox.isChecked()]
-
-    # ------------------------------------------------------------------
-    # Category selector -> Phase 1.3 field mapping (export columns only)
-    # ------------------------------------------------------------------
+        return list(self.search_fields_combo.checkedItems())
 
     def _on_category_changed(self, category_text):
-        from aada_explorer.category_fields import (
-            BASE_FIELDS, get_display_fields_for_category,
-        )
+        from aada_explorer.category_fields import BASE_FIELDS, get_display_fields_for_category
 
-        if category_text == ALL_CATEGORIES_LABEL:
-            fields = BASE_FIELDS
-        else:
-            fields = get_display_fields_for_category(category_text)
-
+        fields = BASE_FIELDS if category_text == ALL_CATEGORIES_LABEL \
+            else get_display_fields_for_category(category_text)
         self.current_display_fields = list(fields)
         self._on_search_or_category_changed()
 
@@ -576,7 +559,7 @@ class AadaExplorerDockWidget(QDockWidget):
         self.run_query()
 
     # ------------------------------------------------------------------
-    # Timeline -> aada_explorer.temporal.filter_by_period()
+    # Timeline
     # ------------------------------------------------------------------
 
     def _current_filtered_data_excluding_periods(self):
@@ -584,7 +567,6 @@ class AadaExplorerDockWidget(QDockWidget):
 
         text = self.search_box.text().strip()
         category = self.category_selector.currentText()
-
         try:
             return combined_query(
                 self.provider.data,
@@ -594,11 +576,7 @@ class AadaExplorerDockWidget(QDockWidget):
                 search_fields=self._current_search_fields(),
             )
         except QuerySyntaxError:
-            # A malformed query is surfaced properly by run_query()
-            # (called right after this, from the same
-            # _on_search_or_category_changed trigger) -- here, just
-            # fall back to "no rows" so the timeline density doesn't
-            # also blow up on the same bad input.
+            # run_query() reports the error; the timeline just shows zero.
             return self.provider.data.iloc[0:0]
 
     def _refresh_timeline_density(self):
@@ -608,114 +586,97 @@ class AadaExplorerDockWidget(QDockWidget):
             density = {p: 0 for p in PERIOD_ORDER}
         else:
             filtered = self._current_filtered_data_excluding_periods()
-            density_series = get_period_density(filtered, include_unspecified=False)
-            density = density_series.to_dict()
-
+            density = get_period_density(filtered, include_unspecified=False).to_dict()
         self.timeline.set_density(density)
 
     def _on_period_selection_changed(self, selected_periods):
         self.selected_periods = selected_periods
         self.run_query()
 
-    def _on_era_button_clicked(self, era_name):
-        from aada_explorer.temporal import get_periods_for_era
-        periods = get_periods_for_era(era_name)
-        self.timeline.select_periods(periods)  # emits periodSelectionChanged -> run_query
-
     # ------------------------------------------------------------------
-    # Area filter -> aada_explorer.spatial.filter_by_area()
+    # Area filter
     # ------------------------------------------------------------------
 
-    def _on_area_action_selected(self, action_text):
-        """
-        Handler for area_action_selector's activated[str] signal --
-        fires on EVERY user selection, including re-selecting the item
-        already current, so re-picking "Use selected area" after
-        changing a polygon selection re-runs the lookup. See module
-        docstring for the "snap back to Clear on failure" behaviour.
-        """
-        if action_text == AREA_ACTION_CLEAR:
+    def _on_area_button_clicked(self, mode):
+        """Clicked fires even for the already-checked button, so re-clicking
+        'selected' after changing the selection re-runs it."""
+        if mode == AREA_NONE:
+            self._area_mode = AREA_NONE
             self._clear_area_selection()
             return
 
-        if action_text == AREA_ACTION_USE_SELECTED:
-            success = self._on_use_selected_area()
-        elif action_text == AREA_ACTION_USE_MAP_VIEW:
-            success = self._on_use_map_view()
-        else:
+        ok = self._on_use_selected_area() if mode == AREA_SELECTED else self._on_use_map_view()
+        if ok:
+            self._area_mode = mode
             return
 
-        if not success:
-            self.area_action_selector.setCurrentText(AREA_ACTION_CLEAR)
+        # Failed: re-check the button of the filter that is still in effect.
+        self.area_buttons[self._area_mode].setChecked(True)
+        if self._area_mode != AREA_NONE:
+            self.area_status_label.setText(
+                self.area_status_label.text() + " The previous area filter is still active.")
 
     def _on_use_selected_area(self):
-        """Returns True on success, False on any refusal/failure -- see
-        _on_area_action_selected() and the module docstring."""
+        """True on success; on failure sets area_status_label and returns False."""
         from qgis.utils import iface
+        from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsGeometry
         from aada_explorer.crs_config import get_working_epsg
 
-        active_layer = iface.activeLayer()
-        if active_layer is None:
+        layer = iface.activeLayer()
+        if layer is None:
             self.area_status_label.setText(
-                "No active layer -- select a polygon layer in the Layers "
-                "panel first."
-            )
+                "No active layer -- select a polygon layer in the Layers panel first.")
             return False
 
         try:
-            is_polygon_layer = active_layer.geometryType() == Qgis.GeometryType.Polygon
+            is_polygon_layer = layer.geometryType() == Qgis.GeometryType.Polygon
         except AttributeError:
             is_polygon_layer = False
-
         if not is_polygon_layer:
             self.area_status_label.setText(
-                f"Active layer '{active_layer.name()}' is not a polygon "
-                "layer -- select a polygon layer and try again."
-            )
+                f"'{layer.name()}' is not a polygon layer -- select a polygon layer and try again.")
             return False
 
-        selected_features = list(active_layer.selectedFeatures())
-        if not selected_features:
+        features = [f for f in layer.selectedFeatures() if f.hasGeometry()]
+        if not features:
             self.area_status_label.setText(
-                f"No features selected on '{active_layer.name()}' -- "
-                "select one or more polygon features first."
-            )
+                f"No polygons selected on '{layer.name()}' -- select one or more first.")
             return False
 
-        working_epsg = get_working_epsg()
-        expected_authid = f"EPSG:{working_epsg}"
-        layer_crs_authid = active_layer.crs().authid()
-        if layer_crs_authid != expected_authid:
-            self.area_status_label.setText(
-                f"Layer CRS is {layer_crs_authid}, but {expected_authid} is "
-                "required. Reproject the layer to EPSG:4326 first, then "
-                "try again."
-            )
+        if not layer.crs().isValid():
+            self.area_status_label.setText(f"'{layer.name()}' has no valid CRS.")
             return False
 
         try:
             from shapely import wkt as shapely_wkt
             from shapely.ops import unary_union
 
-            polygons = [shapely_wkt.loads(f.geometry().asWkt()) for f in selected_features]
-            combined_polygon = polygons[0] if len(polygons) == 1 else unary_union(polygons)
+            target_crs = QgsCoordinateReferenceSystem(f"EPSG:{get_working_epsg()}")
+            transform = None
+            if layer.crs() != target_crs:
+                transform = QgsCoordinateTransform(layer.crs(), target_crs, QgsProject.instance())
+
+            polygons = []
+            for feature in features:
+                geometry = QgsGeometry(feature.geometry())
+                if transform is not None:
+                    geometry.transform(transform)
+                polygons.append(shapely_wkt.loads(geometry.asWkt()))
+            combined = polygons[0] if len(polygons) == 1 else unary_union(polygons)
         except Exception as exc:
-            self.area_status_label.setText(f"Failed to read selected geometry: {exc}")
+            self.area_status_label.setText(f"Failed to read the selected polygons: {exc}")
             return False
 
-        self.selected_area = combined_polygon
+        self.selected_area = combined
         self.area_status_label.setText(
-            f"Area filter active: {len(selected_features)} feature(s) from "
-            f"'{active_layer.name()}'."
-        )
+            f"Area filter: {len(features)} polygon(s) from '{layer.name()}'.")
         self._on_search_or_category_changed()
         return True
 
     def _on_use_map_view(self):
-        """Returns True on success, False on any failure -- see
-        _on_area_action_selected() and the module docstring."""
+        """True on success; on failure sets area_status_label and returns False."""
         from qgis.utils import iface
-        from qgis.core import QgsCoordinateTransform, QgsCoordinateReferenceSystem
+        from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform
         from shapely.geometry import box as shapely_box
         from aada_explorer.crs_config import get_working_epsg
 
@@ -724,37 +685,33 @@ class AadaExplorerDockWidget(QDockWidget):
             extent = canvas.extent()
             canvas_crs = canvas.mapSettings().destinationCrs()
             target_crs = QgsCoordinateReferenceSystem(f"EPSG:{get_working_epsg()}")
-
             if canvas_crs.authid() != target_crs.authid():
                 transform = QgsCoordinateTransform(canvas_crs, target_crs, QgsProject.instance())
                 extent = transform.transformBoundingBox(extent)
-
-            polygon = shapely_box(
-                extent.xMinimum(), extent.yMinimum(),
-                extent.xMaximum(), extent.yMaximum(),
-            )
+            polygon = shapely_box(extent.xMinimum(), extent.yMinimum(),
+                                  extent.xMaximum(), extent.yMaximum())
         except Exception as exc:
-            self.area_status_label.setText(f"Failed to read current map view: {exc}")
+            self.area_status_label.setText(f"Failed to read the current map view: {exc}")
             return False
 
         self.selected_area = polygon
-        self.area_status_label.setText(
-            f"Area filter active: current map view "
+        self.area_status_label.setText("Area filter: current map view.")
+        self.area_status_label.setToolTip(
             f"({extent.xMinimum():.4f}, {extent.yMinimum():.4f}) to "
-            f"({extent.xMaximum():.4f}, {extent.yMaximum():.4f})."
-        )
+            f"({extent.xMaximum():.4f}, {extent.yMaximum():.4f})")
         self._on_search_or_category_changed()
         return True
 
     def _clear_area_selection(self):
+        self.area_status_label.setText("No area filter.")
+        self.area_status_label.setToolTip("")
         if self.selected_area is None:
             return
         self.selected_area = None
-        self.area_status_label.setText("No area filter applied.")
         self._on_search_or_category_changed()
 
     # ------------------------------------------------------------------
-    # Clear all filters
+    # Clear all
     # ------------------------------------------------------------------
 
     def clear_all_filters(self):
@@ -765,43 +722,42 @@ class AadaExplorerDockWidget(QDockWidget):
         self.search_box.clear()
         self.search_box.blockSignals(False)
 
-        for field, checkbox in self.search_field_checkboxes.items():
-            checkbox.blockSignals(True)
-            checkbox.setChecked(field in DEFAULT_SEARCH_FIELDS)
-            checkbox.blockSignals(False)
+        self.search_fields_combo.blockSignals(True)
+        self.search_fields_combo.setCheckedItems(list(DEFAULT_SEARCH_FIELDS))
+        self.search_fields_combo.blockSignals(False)
 
         self.category_selector.blockSignals(True)
-        self.category_selector.setCurrentIndex(0)  # ALL_CATEGORIES_LABEL is always index 0
+        self.category_selector.setCurrentIndex(0)      # ALL_CATEGORIES_LABEL
         self.category_selector.blockSignals(False)
-
         self.current_display_fields = list(BASE_FIELDS)
 
-        self.timeline.selected = set()
-        self.timeline.update()
+        self.timeline.clear_selection(emit=False)      # also resets the Shift+click anchor
         self.selected_periods = []
 
         self.selected_area = None
-        self.area_status_label.setText("No area filter applied.")
-        self.area_action_selector.blockSignals(True)
-        self.area_action_selector.setCurrentIndex(0)  # AREA_ACTION_CLEAR
-        self.area_action_selector.blockSignals(False)
+        self._area_mode = AREA_NONE
+        self.area_buttons[AREA_NONE].setChecked(True)  # setChecked doesn't emit clicked
+        self.area_status_label.setText("No area filter.")
+        self.area_status_label.setToolTip("")
 
         self._refresh_timeline_density()
         self.run_query()
 
     # ------------------------------------------------------------------
-    # Combined search + category + period + area query -> IN-PANEL PREVIEW
+    # Combined query -> in-panel preview
     # ------------------------------------------------------------------
 
-    def run_query(self):
-        self.status_label.setText(self._status_text)
+    def _show_no_results(self, results_message):
+        self.current_result = None
+        self.results_box.setTitle("Results")
+        self.results_count_label.setText(results_message)
+        self.results_list.clear()
+        self._results_list_artefacts = []
+        self.fetch_button.setEnabled(False)
 
+    def run_query(self):
         if self.provider is None:
-            self.current_result = None
-            self.results_count_label.setText("Results: - (no data loaded)")
-            self.results_list.clear()
-            self._results_list_artefacts = []
-            self.fetch_button.setEnabled(False)
+            self._show_no_results("No data loaded.")
             self._update_search_feedback()
             return
 
@@ -809,7 +765,6 @@ class AadaExplorerDockWidget(QDockWidget):
 
         text = self.search_box.text().strip()
         category = self.category_selector.currentText()
-
         try:
             result = combined_query(
                 self.provider.data,
@@ -820,18 +775,7 @@ class AadaExplorerDockWidget(QDockWidget):
                 search_fields=self._current_search_fields(),
             )
         except QuerySyntaxError as exc:
-            # A malformed boolean search query (unbalanced quotes/
-            # parens, a dangling AND/OR, two terms with no operator
-            # between them, etc) -- show it in place, don't crash.
-            # Category/period/area filters may well be fine; the
-            # error is specific to the search text, so it's reported
-            # via search_feedback_label (the search-specific label),
-            # not results_count_label.
-            self.current_result = None
-            self.results_count_label.setText("Results: - (search query error, see below)")
-            self.results_list.clear()
-            self._results_list_artefacts = []
-            self.fetch_button.setEnabled(False)
+            self._show_no_results("Search query error -- see the Search section.")
             self.search_feedback_label.setText(f"Search query error: {exc}")
             return
 
@@ -841,121 +785,84 @@ class AadaExplorerDockWidget(QDockWidget):
         self._update_search_feedback()
 
     def _update_search_feedback(self):
-        """
-        Update search_feedback_label from self.current_result -- see
-        its creation comment in __init__. Only shown when there's
-        actual search text, since the point is confirming a WORD
-        search ran; category/period/area-only browsing stays quiet
-        here (results_count_label already covers that generically).
-        """
         text = self.search_box.text().strip()
         if not text or self.provider is None:
             self.search_feedback_label.setText("")
             return
-
         n = len(self.current_result) if self.current_result is not None else 0
         if n == 0:
             self.search_feedback_label.setText(f"No artefacts found matching '{text}'.")
         else:
             self.search_feedback_label.setText(
-                f"Found {n} artefact{'s' if n != 1 else ''} matching '{text}'."
-            )
+                f"Found {n} artefact{'s' if n != 1 else ''} matching '{text}'.")
 
     def _update_results_preview(self, result):
         n = len(result)
         self._results_list_artefacts = []
+        self.results_list.clear()
+        self.results_box.setTitle(f"Results ({n})")
 
         if n == 0:
             text = self.search_box.text().strip()
             if text and not self._current_search_fields():
                 self.results_count_label.setText(
-                    "Results: 0 -- no search fields selected. This only "
-                    "affects plain-text terms (a museum number like 'KM "
-                    "6746' searches regardless) -- check at least one field "
-                    "above for a plain-text search."
-                )
+                    "No matches -- no search fields are selected. This only affects "
+                    "plain-text terms (a museum number like 'KM 6746' searches "
+                    "regardless); select at least one field for a plain-text search.")
             else:
                 self.results_count_label.setText(
-                    "Results: 0 -- no matching artefacts for the current "
-                    "search / category / period / area filters. Try widening "
-                    "one of them."
-                )
-            self.results_list.clear()
+                    "No matching artefacts for the current search / category / "
+                    "area / period filters. Try widening one of them.")
             return
 
-        self.results_count_label.setText(f"Results: {n}")
-        self.results_list.clear()
+        self.results_count_label.setText(
+            f"Showing the first {PREVIEW_LIMIT} of {n}." if n > PREVIEW_LIMIT else "")
 
         preview_cols = [c for c in PREVIEW_COLUMNS if c in result.columns]
-        for _, row in result.head(200).iterrows():
-            line = " | ".join(str(row[c]) for c in preview_cols)
-            self.results_list.addItem(line)
-            # Row order here must match results_list's row order exactly,
-            # since _on_result_item_activated() looks an item up by its
-            # row index into this list -- see that method's docstring.
+        for _, row in result.head(PREVIEW_LIMIT).iterrows():
+            self.results_list.addItem(" | ".join(str(row[c]) for c in preview_cols))
+            # Must stay 1:1 with results_list rows (see _on_result_item_activated).
             self._results_list_artefacts.append(_row_to_artefact_dict(row))
 
-        if n > 200:
-            self.results_list.addItem(f"... and {n - 200} more (preview capped at 200)")
+        if n > PREVIEW_LIMIT:
+            self.results_list.addItem(f"... and {n - PREVIEW_LIMIT} more")
 
     def _on_result_item_activated(self, item):
-        """
-        Open PhotoCarouselDialog directly for a search-results row --
-        double-click or Enter/Return with a row selected, same
-        interaction pattern as SiteArtefactListDialog. This lets a
-        person inspect an artefact's details (and photos, if any)
-        straight from the results preview, before ever fetching
-        anything to the map layer.
-
-        Looks the artefact up by list row index into
-        self._results_list_artefacts, which _update_results_preview()
-        keeps aligned 1:1 with results_list's actual rows. The trailing
-        "... and N more" summary row (added only when there are over
-        200 results) has no corresponding entry, so it's silently a
-        no-op if activated -- there's no single artefact that row could
-        open.
-        """
+        """Open the details/photo dialog for a results row. The trailing
+        '... and N more' row has no artefact and is ignored."""
         from aada_explorer.photos import get_photos_for_artefact
 
         index = self.results_list.row(item)
         if index < 0 or index >= len(self._results_list_artefacts):
             return
-
         artefact = self._results_list_artefacts[index]
         photo_id = artefact.get("photo_id")
-        photo_refs = (
-            get_photos_for_artefact(photo_id, self.photo_manifest)
-            if photo_id and self.photo_manifest
-            else []
-        )
+        photo_refs = (get_photos_for_artefact(photo_id, self.photo_manifest)
+                      if photo_id and self.photo_manifest else [])
 
         dialog = PhotoCarouselDialog(
             photo_refs, artefact_info=artefact,
             attribution=getattr(self.photo_manifest, "attribution", ""), parent=self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.exec()
 
     # ------------------------------------------------------------------
-    # Fetch-to-map-layer (on-demand, always creates a NEW layer)
+    # Add results to map (always creates a NEW layer)
     # ------------------------------------------------------------------
 
     def fetch_to_map_layer(self):
         if self.current_result is None or len(self.current_result) == 0:
-            self.fetch_status_label.setText("Nothing to fetch -- 0 results.")
+            self.fetch_status_label.setText("Nothing to add -- 0 results.")
             return
 
         from aada_explorer.export import (
             results_to_geodataframe, export_layer, build_result_layer_name,
         )
 
-
         gdf = results_to_geodataframe(self.current_result)
         columns = self._export_columns(self.current_result)
-
-        if (
-            self.photo_manifest
-            and "photo_id" in self.current_result.columns
-            and "photo_id" not in columns
-        ):
+        if (self.photo_manifest and "photo_id" in self.current_result.columns
+                and "photo_id" not in columns):
             columns = columns + ["photo_id"]
 
         text = self.search_box.text().strip()
@@ -970,10 +877,9 @@ class AadaExplorerDockWidget(QDockWidget):
         new_layer = export_layer(gdf, layer_name, columns=columns)
         QgsProject.instance().addMapLayer(new_layer)
 
-        coverage_message = self._photo_coverage_message(self.current_result)
         self.fetch_status_label.setText(
-            f"Fetched {len(self.current_result)} feature(s) as '{layer_name}'. {coverage_message}"
-        )
+            f"Added {len(self.current_result)} feature(s) as '{layer_name}'. "
+            f"{self._photo_coverage_message(self.current_result)}")
 
     def _export_columns(self, result):
         from aada_explorer.export import DEFAULT_ATTRIBUTE_COLUMNS
@@ -984,148 +890,84 @@ class AadaExplorerDockWidget(QDockWidget):
         return columns
 
     # ------------------------------------------------------------------
-    # Photo browsing
+    # Photo / site browsing
     # ------------------------------------------------------------------
 
     def _get_site_artefacts(self, site_id):
-        """
-        Return a list of dicts, one per artefact belonging to `site_id`,
-        drawn from the FULL underlying dataset (self.provider.data) --
-        not just the currently-filtered/fetched subset -- since this
-        list is meant to show everything available at the site.
-
-        Every artefact at the site is included REGARDLESS of whether a
-        photo is available for it (earlier versions only included
-        photographed artefacts) -- see module docstring's "PHOTO
-        BROWSING: MULTI-FEATURE SELECTION". Photo availability is still
-        looked up downstream, per artefact, via its photo_id; an
-        artefact with no photo_id or no manifest entry is still
-        included here, just with photo_id set to "".
-
-        Each dict carries Phase/Category/Type/Subtype/photo_id plus
-        every field in photo_carousel.DETAIL_FIELDS (Ajoitusperuste,
-        Stone art (Finnish), Decoration elements (Finnish), Other
-        context, Settlement site, Cremation cemetery, Inhumation
-        cemetery, Stray find, Cairn, Hoard, Other notes (Finnish)),
-        read straight off the row with no reformatting here --
-        PhotoCarouselDialog's details panel handles presentation
-        (Yes/No for booleans, "—" for missing values).
-        """
+        """Every artefact at `site_id` from the FULL dataset, photographed or not."""
         if self.provider is None:
             return []
-
-        site_rows = self.provider.data[
-            self.provider.data["Site id"].astype(str) == str(site_id)
-        ]
-
+        site_rows = self.provider.data[self.provider.data["Site id"].astype(str) == str(site_id)]
         return [_row_to_artefact_dict(row) for _, row in site_rows.iterrows()]
 
     def _photo_coverage_message(self, result):
-        """
-        Build a short status message describing how many of the
-        just-fetched artefacts actually have a photo available, so
-        photo inclusion can be unconditional (no opt-in checkbox) while
-        the user still gets an explicit signal when coverage is partial
-        or absent, rather than silence.
-        """
         from aada_explorer.photos import get_photos_for_artefact
 
         if not self.photo_manifest:
-            return "Photo manifest unavailable -- photo browsing is disabled this session."
+            return "Photos unavailable this session."
         if "photo_id" not in result.columns:
-            return "Photos unavailable -- fetched data has no photo_id column."
+            return "Photos unavailable -- the data has no photo_id column."
 
         photo_ids = result["photo_id"].dropna().astype(str).str.strip()
         photo_ids = photo_ids[photo_ids != ""]
-
         if len(photo_ids) == 0:
             return "No artefacts in this result have a photo_id recorded."
 
         covered = sum(1 for pid in photo_ids if get_photos_for_artefact(pid, self.photo_manifest))
-
         if covered == 0:
-            return (
-                f"No photos currently available for any of the "
-                f"{len(photo_ids)} artefact(s) with a recorded photo_id."
-            )
-        return f"Photos available for {covered} of {len(photo_ids)} artefact(s) with a recorded photo_id."
+            return (f"No photos available for any of the {len(photo_ids)} artefact(s) "
+                    "with a recorded photo_id.")
+        return f"Photos available for {covered} of {len(photo_ids)} artefact(s) with a photo_id."
 
     def _on_view_photos_clicked(self):
-        """
-        Read the SITE (not single artefact) that the selected feature(s)
-        belong to, and open a list of every artefact at that site --
-        photographed or not -- clicking one opens its details (and
-        photos, if any) via PhotoCarouselDialog.
-
-        Accepts ONE OR MORE selected features, as long as they all
-        share the same Site id -- see module docstring's "PHOTO
-        BROWSING: MULTI-FEATURE SELECTION". This replaces the earlier
-        single-artefact-only selection flow, which required
-        pixel-precise selection among potentially hundreds of
-        overlapping points at a dense site; selecting any one OR SEVERAL
-        points at the same site now both work identically. Selecting
-        points that span more than one site is rejected, since there
-        would be no single site to open the browser for.
-        """
+        """Open the site browser for the single Site id shared by the selected
+        feature(s) of the active layer."""
         from qgis.utils import iface
 
         self.photos_status_label.setText("")
-
         if self.provider is None:
             self.photos_status_label.setText("No dataset loaded.")
             return
 
-        active_layer = iface.activeLayer()
-        if active_layer is None:
-            self.photos_status_label.setText("No active layer -- select a fetched AADA layer first.")
+        layer = iface.activeLayer()
+        if layer is None:
+            self.photos_status_label.setText("No active layer -- select an added AADA layer first.")
+            return
+        if layer.fields().indexOf("Site id") == -1:
+            self.photos_status_label.setText(
+                "The active layer has no 'Site id' field -- add results to the map from "
+                "this panel first.")
             return
 
-        site_id_field_index = active_layer.fields().indexOf("Site id")
-        if site_id_field_index == -1:
+        selected_features = list(layer.selectedFeatures())
+        if not selected_features:
             self.photos_status_label.setText(
-                "Active layer has no 'Site id' field -- fetch results from "
-                "this panel first."
-            )
-            return
-
-        selected_features = list(active_layer.selectedFeatures())
-        if len(selected_features) == 0:
-            self.photos_status_label.setText(
-                "No feature selected -- select one or more points at the "
-                "site you're interested in."
-            )
+                "No feature selected -- select one or more points at the site.")
             return
 
         site_ids = set()
         for feature in selected_features:
             value = feature.attribute("Site id")
-            if value is None:
-                continue
-            text = str(value).strip()
-            if text:
-                site_ids.add(text)
+            if value is not None and str(value).strip():
+                site_ids.add(str(value).strip())
 
         if not site_ids:
-            self.photos_status_label.setText("Selected feature(s) have no Site id value.")
+            self.photos_status_label.setText("The selected feature(s) have no Site id value.")
             return
-
         if len(site_ids) > 1:
             shown = ", ".join(sorted(site_ids)[:6])
             more = f" (+{len(site_ids) - 6} more)" if len(site_ids) > 6 else ""
             self.photos_status_label.setText(
-                f"Selected features span {len(site_ids)} different sites: "
-                f"{shown}{more} -- select points from a single site only."
-            )
+                f"The selection spans {len(site_ids)} sites: {shown}{more} -- select points "
+                "from a single site only.")
             return
 
         site_id = next(iter(site_ids))
-
         site_artefacts = self._get_site_artefacts(site_id)
         if not site_artefacts:
-            self.photos_status_label.setText(
-                f"No artefacts found for site '{site_id}'."
-            )
+            self.photos_status_label.setText(f"No artefacts found for site '{site_id}'.")
             return
 
         dialog = SiteArtefactListDialog(site_id, site_artefacts, self.photo_manifest, parent=self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.exec()
